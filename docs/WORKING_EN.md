@@ -96,7 +96,7 @@ There is **no startup self-check** any more. The declet round-trip over all 1000
 
 ## 7. Concurrent Mode
 
-`-m all` builds a chain (default 13 of 17 formats; `--only` overrides) and starts one thread per format, times `-j/--jobs` (workers per format, capped at logical cores):
+`-m all` builds a chain (default 13 of 17 formats; `--only` overrides) and starts `-j/--jobs` workers per chain format (1 by default, capped at logical cores); every worker is single-threaded and owns exactly one format, and the formats run in parallel:
 
 ```c
 typedef struct {

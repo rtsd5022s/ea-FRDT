@@ -73,7 +73,7 @@ At this point I had 17 formats: 11 binary + 6 decimal (3 BID + 3 DPD). Note that
 
 A single format was slow; old machines showed Dec128 at ten-second scale and x87 at a few seconds, but timing varies strongly with machine, optimization level, and build (see BASELINE_EN.md). Running everything single-threaded would take a long time.
 
-So I added multi-threading. The first version spawned N workers, each running the whole chain, with no shared state. The C23 rewrite went the other way: `-m all` now starts **one thread per format** (times `-j`), because the per-format walk is the unit of work and the chain no longer needs to be duplicated per worker.
+So I added multi-threading. The first version spawned N workers, each running the whole chain, with no shared state. The C23 rewrite went the other way: `-m all` now starts **one single-threaded worker per (format, replica) pair** (times `-j`), because the per-format walk is the unit of work and the chain no longer needs to be duplicated per worker.
 
 Key decisions:
 

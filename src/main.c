@@ -1084,13 +1084,13 @@ static int run_all(void) {
         if (!live_ui) cui_table_header();
         if (live_ui) {
             snprintf(s1, sizeof(s1),
-                     fw_tr("已启动 %d 个 worker；实时块每 %lld ms 刷新一次，每线程一行",
-                           "started %d workers; the live block refreshes every %lld ms, one line per thread"),
+                     fw_tr("已启动 %d 个 worker（每个 worker 单线程跑一个格式，格式之间并行）；实时块每 %lld ms 刷新一次，每线程一行",
+                           "started %d workers (one format per worker, one thread each, formats run in parallel); the live block refreshes every %lld ms, one line per thread"),
                      nthreads, live_ms);
         } else {
             snprintf(s1, sizeof(s1),
-                     fw_tr("已启动 %d 个 worker；stdout 不是终端，实时块关闭，结果在结束后一次打印",
-                           "started %d workers; stdout is not a terminal, live block off, rows print at the end"),
+                     fw_tr("已启动 %d 个 worker（每个 worker 单线程跑一个格式，格式之间并行）；stdout 不是终端，实时块关闭，结果在结束后一次打印",
+                           "started %d workers (one format per worker, one thread each, formats run in parallel); stdout is not a terminal, live block off, rows print at the end"),
                      nthreads);
         }
         cui_note(s1);

@@ -4,10 +4,12 @@
 
 ## What concurrent mode is
 
-`-m all` walks several formats at the same time, one thread per format, so any core can be used and the wall-clock time is set by the slowest format instead of the sum of all of them. It is a throughput mode: each format still performs exactly the same single-format walk it would perform alone.
+The unit of work is **one format + one thread**: every worker knows exactly one format, walks that one chain, and steps in a single thread — bit-identical to the same walk in single-format mode. The formats advance **in parallel**; they are never stitched into one chain walked sequentially by one thread. Wall clock is therefore set by the slowest chain, not by the sum of all formats.
+
+One worker per format is the default, so the default shape is "single format, single thread, 13 in parallel"; `-j` only raises a format's worker count so that format runs several independent chains at once (its steps are summed per format).
 
 ```
-ea-FRDT 0 -m all                 # default 13-format chain
+ea-FRDT 0 -m all                 # default 13-format chain, 13 single-threaded workers
 ea-FRDT 0 -m all --only f32,dec32 -j 1,3
 ea-FRDT 0 -m all -l 3 -q --json
 ```
