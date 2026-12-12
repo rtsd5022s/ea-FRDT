@@ -122,14 +122,21 @@ if command -v pkg-config >/dev/null 2>&1; then
 else
     echo "  (pkg-config not installed; .pc check skipped)"
 fi
-PREFIX_ARG="$PREFIX"
+# MSYS rewrites argument values that look like paths before exec, which would
+# turn "D:/a/x" into "/d/a/ea-FRDT/ea-FRDT/D:/a/x". Hand CMake native paths and
+# switch that rewrite off for this one configure.
 if command -v cygpath >/dev/null 2>&1; then
-    PREFIX_ARG="$(cygpath -m "$PREFIX")"
+    MSYS2_ARG_CONV_EXCL='*' cmake -S "$(cygpath -m "$ROOT")/examples" \
+          -B "$(cygpath -m "$BUILD_EX")" "${GENARG[@]}" \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" \
+          -DCMAKE_PREFIX_PATH="$(cygpath -m "$PREFIX")" >"$TMP/examples.log" 2>&1 \
+        || { tail -40 "$TMP/examples.log"; fail "external consumer configure"; }
+else
+    cmake -S "$ROOT/examples" -B "$BUILD_EX" "${GENARG[@]}" \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" \
+          -DCMAKE_PREFIX_PATH="$PREFIX" >"$TMP/examples.log" 2>&1 \
+        || { tail -40 "$TMP/examples.log"; fail "external consumer configure"; }
 fi
-cmake -S "$ROOT/examples" -B "$BUILD_EX" "${GENARG[@]}" \
-      -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" \
-      -DCMAKE_PREFIX_PATH="$PREFIX_ARG" >"$TMP/examples.log" 2>&1 \
-    || { tail -40 "$TMP/examples.log"; fail "external consumer configure"; }
 cmake --build "$BUILD_EX" -j 4 >>"$TMP/examples.log" 2>&1 \
     || { tail -40 "$TMP/examples.log"; fail "external consumer build"; }
 CONSUMER="$BUILD_EX/eafrdt-consumer$EXE"

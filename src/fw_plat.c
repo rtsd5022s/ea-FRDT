@@ -120,7 +120,7 @@ const char *fw_cpu_brand(void) {
         g_brand[48] = '\0';
     }
 #elif !defined(_WIN32)
-    unsigned int eax, ebx, ecx, edx;
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
     if (__get_cpuid_max(0x80000000, NULL) >= 0x80000004) {
         for (unsigned i = 0; i < 3; ++i) {
             __get_cpuid(0x80000002u + i, &eax, &ebx, &ecx, &edx);
