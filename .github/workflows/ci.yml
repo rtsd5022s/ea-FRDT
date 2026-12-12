@@ -44,14 +44,22 @@ jobs:
             cc: /clang64/bin/clang
             gen: Ninja
             msys: clang64
-            pkgs: mingw-w64-clang-x86_64-toolchain
+            pkgs: >-
+              mingw-w64-clang-x86_64-clang
+              mingw-w64-clang-x86_64-cmake
+              mingw-w64-clang-x86_64-ninja
+              mingw-w64-clang-x86_64-python
             shell: msys2 {0}
           - name: windows-ucrt64-gcc
             os: windows-latest
             cc: /ucrt64/bin/gcc
             gen: Ninja
             msys: ucrt64
-            pkgs: mingw-w64-ucrt-x86_64-toolchain
+            pkgs: >-
+              mingw-w64-ucrt-x86_64-gcc
+              mingw-w64-ucrt-x86_64-cmake
+              mingw-w64-ucrt-x86_64-ninja
+              mingw-w64-ucrt-x86_64-python
             shell: msys2 {0}
     defaults:
       run:
@@ -65,6 +73,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.cc }} cmake ninja-build python3
 
+      # The Windows cells need the mingw-w64 flavour of cmake/ninja/python:
+      # the MSYS-native ones link against msys-2.0.dll and describe paths as
+      # POSIX, which makes them build an MSYS binary instead of a mingw one.
       - name: Set up MSYS2 (${{ matrix.msys }})
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -73,9 +84,8 @@ jobs:
           update: true
           install: >-
             ${{ matrix.pkgs }}
-            cmake
-            ninja
-            python
+            git
+            pkgconf
 
       - name: Toolchain identity (GNU/Clang only, never MSVC)
         run: |

@@ -49,16 +49,37 @@ mkdir -p "$TMP"
 GENARG=()
 [ -n "$GEN" ] && GENARG=(-G "$GEN")
 
+# MSYS-native cmake (/usr/bin/cmake, linked against msys-2.0.dll) describes paths
+# as POSIX and turns "D:/x" into a path relative to the current directory. A
+# native cmake needs "D:/x". Standalone arguments get converted by MSYS on the
+# way in, but values inside "-DNAME=value" do not, so map them here.
+CMAKE_NATIVE=1
+case "$(command -v cmake)" in
+    /usr/*|/bin/*) CMAKE_NATIVE=0 ;;
+esac
+arg_path() {
+    if [ "$CMAKE_NATIVE" = 1 ] && command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+CC_ARG="$CC"
+case "$CC" in
+    /*) CC_ARG="$(arg_path "$CC")" ;;
+esac
+
 note "toolchain"
 "$CC" --version | head -1
 cmake --version | head -1
 "$PY" --version
 echo "  cc:    $(command -v "$CC")"
 echo "  cmake: $(command -v cmake)"
+echo "  paths: $([ "$CMAKE_NATIVE" = 1 ] && echo 'Windows form (native cmake)' || echo 'POSIX form (MSYS cmake)')"
 
 note "configure"
 if ! cmake -S "$ROOT" -B "$BUILD" "${GENARG[@]}" \
-        -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" >"$TMP/configure.log" 2>&1; then
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC_ARG" >"$TMP/configure.log" 2>&1; then
     tail -60 "$TMP/configure.log"
     fail "cmake configure"
 fi
@@ -142,18 +163,10 @@ fi
 # Prefix form depends on which cmake runs. MSYS-native cmake (/usr/bin/cmake,
 # linked against msys-2.0.dll) reads POSIX paths natively and turns "D:/x" into
 # a path relative to the current directory. A native cmake needs "D:/x".
-PREFIX_NATIVE="$PREFIX"
-case "$(command -v cmake)" in
-    /usr/*|/bin/*) ;;
-    *)
-        if command -v cygpath >/dev/null 2>&1; then
-            PREFIX_NATIVE="$(cygpath -m "$PREFIX")"
-        fi
-        ;;
-esac
+PREFIX_NATIVE="$(arg_path "$PREFIX")"
 printf 'set(CMAKE_PREFIX_PATH "%s" CACHE PATH "install prefix under test")\n' "$PREFIX_NATIVE" >"$TMP/prefix-cache.cmake"
 cmake -S "$ROOT/examples" -B "$BUILD_EX" -C "$TMP/prefix-cache.cmake" "${GENARG[@]}" \
-      -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" >"$TMP/examples.log" 2>&1 \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC_ARG" >"$TMP/examples.log" 2>&1 \
     || { tail -40 "$TMP/examples.log"; fail "external consumer configure"; }
 cmake --build "$BUILD_EX" -j 4 >>"$TMP/examples.log" 2>&1 \
     || { tail -40 "$TMP/examples.log"; fail "external consumer build"; }
