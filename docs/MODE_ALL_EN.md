@@ -146,6 +146,8 @@ The bracket holds that format's step total across all workers (thousands groupin
 
 When every walk finishes the block is erased and the table is written where it stood (header + rows + totals + footnote). With `stdout` redirected (pipe, file, CI log) the block stays off and the earlier shape applies — header first, rows at the end — announced by a `stdout is not a terminal, live block off` note, and the output carries no cursor control sequences. `-q` drops both the block and the table, as does `--json`.
 
+The switch can be overridden: `EAFRDT_LIVE=1` draws the block even into a pipe (so tests can inspect it), `EAFRDT_LIVE=0` keeps it off even on a terminal (clean logs and screen recordings). Neither has any effect under `--json` or `-q`.
+
 `--json` (machine readable, one line, no table):
 
 ```json

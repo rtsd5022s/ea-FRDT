@@ -61,7 +61,8 @@ pkg-config output valid.
   `fw_walk_format_prog`; only the main thread renders, so no worker ever touches stdout. With
   stdout redirected the block stays off, the notice says so, and no cursor control bytes appear.
   `tests/verify_cli_contract.ps1` section M gained 5 checks (95 total) covering the live line,
-  its value, the surviving table, and the redirected path.
+  its value, the surviving table, and the redirected path. `EAFRDT_LIVE=0|1` overrides the
+  terminal test (off on a TTY, on through a pipe) for recordings and for the contract test.
 - **`-m all` announces itself before working.** The banner, section header and column
   header now print before the first thread starts, with a `started N workers; this mode has
   no live line` note; previously every line was emitted after the last join, so a chain with
