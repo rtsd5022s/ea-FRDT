@@ -38,7 +38,16 @@ target_include_directories(ea-FRDT PRIVATE include)
 target_compile_definitions(ea-FRDT PRIVATE FW_CC_NAME="${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
 
 find_package(Threads REQUIRED)
-target_link_libraries(ea-FRDT PRIVATE Threads::Threads)
+
+# libm is a separate library on Linux (GLIBC); MSYS2 routes pow/floor/log10
+# through msvcrt, so linking "m" there is unnecessary.
+if(UNIX)
+    set(EAFRDT_MATH_LIB m)
+else()
+    set(EAFRDT_MATH_LIB "")
+endif()
+
+target_link_libraries(ea-FRDT PRIVATE Threads::Threads ${EAFRDT_MATH_LIB})
 
 if(WIN32)
     target_link_libraries(ea-FRDT PRIVATE winmm)
@@ -64,7 +73,7 @@ if(EAFRDT_BUILD_SHARED)
     )
     target_compile_features(eafrdt PUBLIC c_std_23)
     target_compile_definitions(eafrdt PRIVATE EAFRDT_BUILD_DLL)
-    target_link_libraries(eafrdt PRIVATE Threads::Threads)
+    target_link_libraries(eafrdt PRIVATE Threads::Threads ${EAFRDT_MATH_LIB})
     if(WIN32)
         target_link_libraries(eafrdt PRIVATE winmm)
     endif()
@@ -79,7 +88,7 @@ if(EAFRDT_BUILD_SHARED)
     else()
         set_target_properties(eafrdt PROPERTIES OUTPUT_NAME "eafrdt")
         set(EAFRDT_PC_LIBNAME "eafrdt")
-        set(EAFRDT_PC_PRIVATE "-pthread")
+        set(EAFRDT_PC_PRIVATE "-lm -pthread")
     endif()
     set_target_properties(eafrdt PROPERTIES
         C_VISIBILITY_PRESET hidden
