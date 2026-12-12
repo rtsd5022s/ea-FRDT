@@ -772,8 +772,11 @@ typedef struct {
 
 static void worker_main(void *p) {
     worker_arg *w = (worker_arg *)p;
-    fw_walk_format_prog(w->f, &w->start, &w->fac, w->sm, w->delay_ms, 0, FW_BITS_OFF, FW_DISP_ENG,
-                        6, &w->res, w->live, w->prog);
+    /* The all-mode block shows the same value text as a single run would, so it
+       honours --showbits / --fmt / --digits; only the rendering thread adapts it
+       to a fixed column. */
+    fw_walk_format_prog(w->f, &w->start, &w->fac, w->sm, w->delay_ms, 0, g_opt.show_bits,
+                        g_opt.disp_fmt, g_opt.digits, &w->res, w->live, w->prog);
     if (w->running) atomic_fetch_sub(w->running, 1);
 }
 
@@ -861,9 +864,20 @@ static void all_live_frame(const int *ids, const int *off, const int *per, int n
             snprintf(tail, sizeof(tail), "%s", ts);
         }
         const fw_fmt *f = fw_fmt_by_id(ids[i]);
+        /* The block is redrawn with cursor-up, so a line that wraps would break
+           the line count; keep the value field inside 34 columns like the
+           single-format live line does. The table and --json keep the full text. */
+        char disp[40];
+        const char *src = text[0] ? text : "-";
+        snprintf(disp, sizeof(disp), "%.34s", src);
+        if (strlen(src) > 34) {
+            disp[32] = '.';
+            disp[33] = '.';
+            disp[34] = '\0';
+        }
         printf("\r\033[K\033[2m[%16s]\033[0m \033[1m%-11s\033[0m = %-26s \033[2m%s\033[0m  "
                "\033[32m%9s\033[0m steps/s\n",
-               grouped, f ? f->name : "?", text[0] ? text : "-", tail, rate);
+               grouped, f ? f->name : "?", disp, tail, rate);
         *drawn = i + 1;
     }
     fflush(stdout);
