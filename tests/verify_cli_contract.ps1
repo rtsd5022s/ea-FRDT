@@ -134,8 +134,16 @@ Check ($fxj -and $fxj.params.fixed_steps -eq '50') "I6 params.fixed_steps report
 $ec = Invoke-Cli @('0','-m','f32','--steps','abc') (Join-Path $TmpDir 'i7o') (Join-Path $TmpDir 'i7e')
 Check ($ec -eq 2) "I7 invalid --steps exits 2 (got $ec)"
 
-$ec = Invoke-Cli @('1','-m','all','--only','f32','--pin','0','-y') (Join-Path $TmpDir 'i8o') (Join-Path $TmpDir 'i8e')
-Check ($ec -eq 2) "I8 -m all + --pin rejected with ec=2 (got $ec)"
+# I8 pins the all-mode worker pool: --pin is accepted there and distributes one
+# core per worker from the given base. The gate that survives is --boost.
+$i8 = Join-Path $TmpDir 'i8o'
+$ec = Invoke-Cli @('1','-m','all','--only','f32','--pin','0','-y','--steps','4') $i8 (Join-Path $TmpDir 'i8e')
+$i8t = if (Test-Path $i8) { Get-Content $i8 -Raw } else { '' }
+Check ($ec -eq 0) "I8 -m all + --pin accepted (got $ec)"
+Check ($i8t.Contains('绑核') -or $i8t.Contains('affinity')) "I8b -m all + --pin announces the per-thread mapping"
+
+$ec = Invoke-Cli @('1','-m','all','--only','f32','--boost','-y','--steps','4') (Join-Path $TmpDir 'i8co') (Join-Path $TmpDir 'i8ce')
+Check ($ec -eq 2) "I8c -m all + --boost still rejected (got $ec)"
 
 $ev = Join-Path $TmpDir 'w2events.jsonl'
 if (Test-Path $ev) { Remove-Item $ev -Force }
@@ -253,8 +261,8 @@ $env:EAFRDT_LIVE = $null
 $m12t = if (Test-Path $m12) { Get-Content $m12 -Raw } else { '' }
 $esc = [char]27
 $m12p = $m12t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
-Check ($ec -eq 0 -and $m12p -match '\[\s*\d+\]\s*FP16\s*=') "M12 all-mode live block prints a per-format counter line"
-Check ($m12p -match 'FP16\s+= [0-9]' -and $m12p -match 'steps/s') "M13 live block carries the current value"
+Check ($ec -eq 0 -and $m12p -match '\[\s*\d+\]\s*FP16\s+w\d+/\d+') "M12 all-mode live block prints one line per thread"
+Check ($m12p -match 'FP16\s+w\d+/\d+\s+(c\d\d\*?|--)\s+= [0-9]' -and $m12p -match 'steps/s') "M13 live line carries core, value and throughput"
 Check ($m12t -match "format\s+engine" -and $m12t -match '(?m)^FP16\s') "M14 final table still prints after the live block"
 
 $m15 = Join-Path $TmpDir 'm15.out'
@@ -264,6 +272,15 @@ $env:EAFRDT_LIVE = $null
 $m15t = if (Test-Path $m15) { Get-Content $m15 -Raw } else { '' }
 Check ($ec -eq 0 -and $m15t.Contains('实时块关闭')) "M15 redirected stdout disables the live block"
 Check (-not $m15t.Contains([char]27 + '[1A')) "M16 redirected stdout emits no cursor-up escape"
+
+$m17 = Join-Path $TmpDir 'm17.out'
+$env:EAFRDT_LIVE = '1'
+$ec = Invoke-Cli @('20','-m','all','--only','f16','-j','2','--steps','24','-y','--pin','0','--refresh','100') $m17 (Join-Path $TmpDir 'm17.err')
+$env:EAFRDT_LIVE = $null
+$m17t = if (Test-Path $m17) { Get-Content $m17 -Raw } else { '' }
+$m17p = $m17t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
+Check ($ec -eq 0 -and $m17p -match 'FP16\s+w1/2\s+c00') "M17 pinned worker rows carry their assigned core"
+Check ($m17p -match 'FP16\s+w2/2\s+c01') "M18 second worker takes the next core"
 
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }

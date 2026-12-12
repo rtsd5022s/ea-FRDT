@@ -130,7 +130,7 @@ Unknown format/flag; unparseable start/factor; factor 0/negative/non-finite; `--
 
 ## Latency argument
 
-The first positional argument `delay_ms` is the per-step wait: `0` = unthrottled, `10` = 10 ms per step for slow-motion observation. It is implemented with `fw_sleep_ms` (`Sleep` on Windows, `nanosleep` on POSIX); on Windows `timeBeginPeriod(1)` brings the timer granularity down to 1 ms.
+The first positional argument `delay_ms` is the per-step wait: `0` = unthrottled, `10` = 10 ms per step for slow-motion observation. It is implemented with `fw_sleep_ms` (a high-resolution waitable timer on Windows, `clock_nanosleep` with an absolute deadline on POSIX, the last ~1.2 ms spent spinning on `YieldProcessor()`); measured `1` ≈ 1.002 ms and `10` ≈ 10.008 ms.
 
 ## Output and colour
 

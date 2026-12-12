@@ -114,9 +114,14 @@ static void prog_publish(fw_progress *p, const fw_u128 *steps, double elapsed, c
     if (text) snprintf(p->value, sizeof(p->value), "%s", text);
     atomic_store(&p->steps, steps->w[0]);
     atomic_store(&p->elapsed_us, (uint64_t)(elapsed * 1000.0));
+    /* The observed CPU is only meaningful once the walk has run: at t=0 the
+       thread may still be reported on the core it was created on. */
+    atomic_store(&p->cpu, elapsed > 0.0 ? fw_current_cpu() : -1);
     atomic_thread_fence(memory_order_release);
     atomic_store(&p->seq, s + 2u);
 }
+
+int fw_progress_cpu(const fw_progress *p) { return atomic_load(&p->cpu); }
 
 void fw_walk_format_prog(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_step_mode sm,
                          double delay_ms, int64_t refresh_ms, fw_show_bits bits, fw_disp_fmt df,
@@ -141,6 +146,7 @@ void fw_walk_format_prog(const fw_fmt *f, const fw_val *start, const fw_val *fac
     if (prog) {
         atomic_store(&prog->steps, 0);
         atomic_store(&prog->elapsed_us, 0);
+        atomic_store(&prog->cpu, -1);
     }
 
     if (live)

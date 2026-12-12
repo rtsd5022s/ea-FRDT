@@ -237,13 +237,13 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 | Flag | Meaning |
 |---|---|
 | `-m all` | Concurrent mode: each worker runs the full format chain independently. On a terminal it shows a live block (one line per format: steps, current value, elapsed, steps/s) and replaces it with the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
-| `-j <spec>` | Workers per chain format, positionally (`-j 4` = 4 for the first format, 1 for the rest). Does not pin. |
+| `-j <spec>` | Workers per chain format, positionally (`-j 4` = 4 for the first format, 1 for the rest). Does not pin by itself; combine with `--pin`. |
 | `--only <formats>` | Comma-separated subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Timeout in seconds. `0` = run to overflow/underflow. |
 | `-l <n>` / `--loop <n>` | Loop count. `-1` = infinite. |
 | `--steps <n>` | Stop after exactly N steps. |
 | `--self-test` | Pure-logic preflight (CRC-32, DPD round-trip, BID metadata). |
-| `--pin <core>` | Bind thread to one core (single format only). |
+| `--pin <core>` | Bind threads to cores. Single format: this thread. `-m all`: worker t gets `(core+t) % logical_cores`. A failed bind degrades to unpinned and shows `*` in the live block; affinity is restored on exit. |
 | `--boost` | Raise thread priority (single format only). |
 | `--max-seconds <s>` | Wall-clock hard cap. |
 | `--preset iron` / `--iron` | Single format: boost + 60 s wall cap. |

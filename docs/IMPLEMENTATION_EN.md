@@ -7,7 +7,7 @@
 
 ea-FRDT (Extreme Architecture - Floating-point Rigorous Devil Test) is a C23 command-line floating-point stress tool. It starts from a floating-point value and steps repeatedly (multiply by a factor, multiply by relative ULP, add absolute ULP, or subtract absolute ULP), printing the result at each step (or staying quiet under `-q`) until the format overflows to infinity, underflows to zero, reaches the `2^120` safety counter, times out, or stops with no progress. The tool does not report GFLOPS. It answers one question: **at which step, with which bit pattern, and after how many operations does this format break**.
 
-It supports 17 formats through six engine kinds registered in one table: `FK_BIN` (fp4/fp6/fp8-e4m3/fp8-e5m2/f16/bf16/tf32/f32/f64), `FK_X87`, `FK_Q128` (binary128), `FK_DEC` (dec32/dec64), `FK_BIGDEC` (dec128) and `FK_DPD` (dpd32/64/128). Every kind steps with integer significand arithmetic — no `float`, `double` or `long double` participates in a step. Concurrent mode (`-m all`) starts `-j` workers per chain format (1 by default), each running the full chain, with no affinity and no priority boost.
+It supports 17 formats through six engine kinds registered in one table: `FK_BIN` (fp4/fp6/fp8-e4m3/fp8-e5m2/f16/bf16/tf32/f32/f64), `FK_X87`, `FK_Q128` (binary128), `FK_DEC` (dec32/dec64), `FK_BIGDEC` (dec128) and `FK_DPD` (dpd32/64/128). Every kind steps with integer significand arithmetic — no `float`, `double` or `long double` participates in a step. Concurrent mode (`-m all`) starts `-j` workers per chain format (1 by default), each running the full chain, with no affinity and no priority boost by default; `--pin <base>` binds worker t to logical core `(base + t) % logical_cores`.
 
 ## The 17 formats
 
@@ -108,12 +108,10 @@ In `-m all`:
 2. Gather warnings; if the chain includes DPD or Dec128, a level-2 red `[!!!]` confirmation prints and waits up to 10 s for `y`; other keys/timeout return `cancelled`. (This unified confirmation runs in `-m all`.)
 3. Print CPU brand (CPUID leaf `0x80000002–4`), logical core count; physical count via `GetLogicalProcessorInformation` on Windows, `0` (skipped) on Linux.
 4. Spawn workers per `-j` (`1`, `1,3,5`, `1-4`, `1,3-5`); empty spec = all logical cores; out-of-range ids dropped.
-5. Each worker pins to a core (Windows `SetThreadAffinityMask` + `THREAD_PRIORITY_TIME_CRITICAL`; Linux `pthread_setaffinity_np` + best-effort `SCHED_BATCH`/`nice(-5)`; failure degrades to unpinned) and receives value-copies of chain and parameters.
-6. Monitor refreshes every `-r` ms (`1000` default in `-m all`); one line per worker: `[wN] Format: value steps/s elapsed loop=N`.
-7. `LIVE:` aggregates current-segment throughput across workers.
-8. On completion, one table per worker: per-format steps, exit reason, single-pass elapsed (the wall clock sits in the section subtitle instead of repeating on every row); `identity->stop` rows carry `†` with one "start is a fixed point" footnote after the tables; the final line gives total steps, the worker × format counts, wall clock and aggregate throughput.
-9. Time display is layered Y/M/D/H/M/S/ms; all layers render as duration grows.
-10. Loop display: `-l 1` omits `loop=`; `-l N` shows `loop=current/total`; `-l -1` shows `loop=current`.
+5. With `--pin <base>` each worker binds itself: worker t of the chain takes `(base + t) % logical_cores` (Windows `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`, failure degrades to unpinned); without `--pin` nothing is bound. `--boost`/`--preset iron` stay rejected in this mode. Workers receive value-copies of the chain and parameters.
+6. The section header, column header and the "started N workers" note print **before** any thread starts; the monitor refreshes every `-r` ms (`1000` by default in `-m all`) with one line per thread — `[steps] Format wK/N cXX = value elapsed steps/s` — height-capped to the terminal, and the whole block stays off when `stdout` is not a terminal.
+7. On completion the live block is erased and the summary table is printed where it stood: one row per format (steps, elapsed, rate, exit reason, final value), a `total` row and a wall-clock footnote.
+8. Time display is layered Y/M/D/H/M/S/ms; all layers render as duration grows.10. Loop display: `-l 1` omits `loop=`; `-l N` shows `loop=current/total`; `-l -1` shows `loop=current`.
 
 ## BID path
 

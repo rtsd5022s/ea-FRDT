@@ -2,6 +2,42 @@
 
 ## Unreleased (main)
 
+### Scheduler control and a real sleep engine
+
+- **`--pin` now works in `-m all`.** The gate that rejected it is gone; worker t of
+  the chain binds itself to logical core `(base + t) % logical_cores` and
+  `fw_restore_thread_scheduling()` puts the full mask back on exit. An out-of-range
+  core is still an error (exit 2). This is a behaviour change: the option used to be
+  single-format only.
+- **POSIX affinity and priority are implemented instead of stubbed.** The C23 port had
+  left `fw_set_thread_affinity` returning `false` on non-Windows and
+  `fw_boost_thread_priority` empty. They now use `pthread_setaffinity_np` (with a core
+  range check) and `SCHED_BATCH` falling back to `nice(-5)`, mirroring the retired C++
+  layer; a refused bind stays silent and surfaces as a `*` in the live block.
+- **`fw_sleep_ms` waits on an absolute deadline.** Windows uses a
+  `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` waitable timer (degrading to a plain timer,
+  then to `Sleep`) and POSIX uses `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)`;
+  the last ~1.2 ms spin on `YieldProcessor()`, and delays below 1.2 ms spin outright.
+  Measured on the reference machine: `0.5` → 0.502 ms, `1` → 1.002 ms, `2` → 2.010 ms,
+  `10` → 10.008 ms per step (previously `Sleep(1)` landed at ~1.4 ms and `Sleep(2)` at
+  ~2.5 ms). `fw_sleep_engine()` reports which path is live.
+
+### The concurrent live block is per thread
+
+- `-m all` draws **one line per thread** instead of one per format:
+  `[steps] Format wK/N cXX = value elapsed steps/s`. The core column is what the worker
+  observed (`GetCurrentProcessorNumber` / `sched_getcpu`), not a copy of the `--pin`
+  argument; under `--pin` it shows the target core and appends `*` when the observation
+  disagrees.
+- Each worker publishes its own `cpu`/`steps`/`elapsed_us`/value snapshot into its
+  cache-line-aligned `fw_progress` slot; the render thread is still the only writer to
+  stdout, so no locks and no interleaved escapes.
+- The block is height-capped via `fw_screen_rows()` — with more threads than room it
+  draws `rows-7` lines and ends with `… N more threads not shown`. Cursor-up counts
+  therefore stay exact on any terminal.
+- Contract checks grew to 99 (I8/I8b/I8c, M12/M13, M17/M18 cover wording, per-thread
+  shapes, pinned cores and the remaining `--boost` rejection).
+
 ### The repository is now pure C23
 
 The whole tree was rewritten from C++23 to C23. There is no C++ translation unit, no

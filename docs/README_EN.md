@@ -9,7 +9,7 @@
 >
 > **Windows target hard guard:** Every header starts with `#if defined(_WIN32) && !defined(__MINGW32__) #error ...`, which rejects both MSVC cl.exe **and** LLVM's `x86_64-pc-windows-msvc` clang. On Windows the supported builds are MSYS2 **clang64** (target `x86_64-w64-mingw32`, ships lld, supports thin LTO, smaller output) and **ucrt64** (GCC); both run the full CI gate.
 
-**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations, and a multi-threaded stress mode that pins workers to CPU cores and burns through the full format chain independently on each core.
+**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations, and a multi-threaded stress mode that can pin each worker to a core and burns through the full format chain independently.
 
 This is not a benchmark that reports GFLOPS. It starts from a value and applies a fixed step (multiply by a factor, multiply by `1 + 1 ULP`, add `1 ULP`, or subtract `1 ULP`), printing each result (or staying silent in quiet mode) until the format can no longer represent the number. The point is to see at which step, with which hex pattern, and after how many operations a given format breaks.
 
@@ -182,14 +182,14 @@ The default `-m all` chain has 13 of 17 formats: DPD32/64/128 and Dec128 are exc
 | Flag | Meaning |
 |---|---|
 | `-m all` | Concurrent mode; each worker runs the full chain independently. On a terminal a live block (per format: steps, current value, elapsed, steps/s) is redrawn in place and replaced by the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
-| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; no pinning (`--pin`, single format, pins). |
+| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; no pinning by itself (`--pin` does the pinning; in `-m all` it distributes cores to workers). |
 | `--only <formats>` / `--modes <formats>` | Subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Seconds; `0` = until termination (default). |
 | `-l <n>` / `--loop <n>` | `1` default (`0`→1), `-1` infinite, `>1` repeats (cap 1,000,000). |
 | `-r <ms>` / `--refresh <ms>` | Monitor refresh; default `0` (every step), `1000` ms in `-m all`. |
 | `--steps <n>` | Stop after exactly N steps (JSON token `fixed`, terminal/footer text `fixed-steps`; default `0`=off, complementary to wall-clock `-t`); applies to all 17 formats including DPD×3; invalid value exits 2; default behavior unchanged. |
 | `--self-test` | Pure-logic preflight (CRC-32 / DPD round-trip / BID bit-width metadata / hex parse / sanitize); prints `CHECKS=n FAILS=n` and exits without stressing. |
-| `--pin <core>` | Single format only: bind to one logical core (default off); rejected in `-m all` (exit 2); affinity restored on exit. |
+| `--pin <core>` | Bind threads to cores (default off). Single format: this thread. `-m all`: worker t takes `(core+t) % logical_cores`. Out-of-range → exit 2; a failed bind degrades to unpinned (live block marks it `*`); affinity is restored on exit. |
 | `--boost` | Single format only: raise thread priority (default off); rejected in `-m all` (exit 2); restored on exit; no-op where unsupported. |
 | `--max-seconds <s>` | Wall-clock cap independent of `-t` (default `0`=off); expiry still maps to `timeout` (no new reason enum); invalid value exits 2. |
 | `--preset iron` / `--iron` | Single format only: enables boost; 60 s default cap when `--max-seconds` absent; never auto-pins, no temperature readout/auto-throttle (only a `[iron]` stderr advisory); rejected in `-m all` (exit 2). |

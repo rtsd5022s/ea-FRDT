@@ -117,7 +117,7 @@ DPD 三格式走手写循环，但遵守同一组上限（`--steps`、`--max-sec
 
 ## 延迟参数
 
-第一个位置参数 `delay_ms` 为每步等待；`0` 不限速，`10` 即每步等 10 ms 慢放观察。实现为 `fw_sleep_ms`（Windows 走 `Sleep`，POSIX 走 `nanosleep`）；Windows 上 `timeBeginPeriod(1)` 把计时粒度降到 1 ms。
+第一个位置参数 `delay_ms` 为每步等待；`0` 不限速，`10` 即每步等 10 ms 慢放观察。实现为 `fw_sleep_ms`（Windows 走高精度可等待计时器、POSIX 走 `clock_nanosleep` 绝对时限，剩余不足 ~1.2 ms 用 `YieldProcessor()` 自旋）；实测 `1` ≈1.002 ms、`10` ≈10.008 ms。
 
 ## 输出与颜色
 
@@ -131,4 +131,4 @@ stdout 出运行结果，stderr 出错误。`-q` 下输出精简便于脚本采�
 4. `-s` 先走过 subnormal 区再到 normal 区。
 5. DPD 纳入 `-m all` 时触发二级确认；单格式直接运行。
 6. `-d -1` 完整显示；`--bits bin` 按字段分组；负数起点先走向 `-inf`。
-7. 单格式不绑核，OS 可能在线程间调度漂移。
+7. 单格式默认不绑核，OS 可能让线程在核间漂移；要钉住用 `--pin <core>`。

@@ -7,12 +7,15 @@
 
 double fw_now_ms(void);
 void fw_sleep_ms(double ms);
+const char *fw_sleep_engine(void); /* short description of the wait strategy */
 
 int fw_logical_cores(void);
 int fw_physical_cores(void);
 const char *fw_cpu_brand(void);
 bool fw_hires_timer_effective(void);
 bool fw_affinity_available(void);
+int fw_screen_rows(void);  /* visible console rows, 24/25 when unknown */
+int fw_current_cpu(void);  /* logical CPU this thread runs on, -1 when unknown */
 
 bool fw_set_thread_affinity(int core);
 void fw_boost_thread_priority(void);

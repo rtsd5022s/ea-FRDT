@@ -768,15 +768,20 @@ typedef struct {
     fw_result res;
     fw_progress *prog;        /* published counters, NULL when nobody renders */
     _Atomic int *running;     /* decremented once the walk returns */
+    int pin_core;             /* core to bind this worker to, -1 = free */
 } worker_arg;
 
 static void worker_main(void *p) {
     worker_arg *w = (worker_arg *)p;
+    /* Affinity is per-thread state, so the worker pins itself: -m all spreads
+       one core per worker from the --pin base, wrapping at the core count. */
+    if (w->pin_core >= 0) fw_set_thread_affinity(w->pin_core);
     /* The all-mode block shows the same value text as a single run would, so it
        honours --showbits / --fmt / --digits; only the rendering thread adapts it
        to a fixed column. */
     fw_walk_format_prog(w->f, &w->start, &w->fac, w->sm, w->delay_ms, 0, g_opt.show_bits,
                         g_opt.disp_fmt, g_opt.digits, &w->res, w->live, w->prog);
+    if (w->pin_core >= 0) fw_restore_thread_scheduling();
     if (w->running) atomic_fetch_sub(w->running, 1);
 }
 
@@ -833,22 +838,31 @@ static int build_only_chain(const char *csv, int *ids, int cap) {
 }
 
 /* -m all has no per-step monitor: each worker publishes atomics and this
- * renderer, owned by the main thread, repaints one line per format. Cursor-up
- * escapes are used only on a real console (see fw_stdout_is_tty). */
-static void all_live_frame(const int *ids, const int *off, const int *per, int n,
-                           const fw_progress *prog, double timeout_s, int *drawn) {
+ * renderer, owned by the main thread, repaints ONE LINE PER THREAD (format name,
+ * worker index, bound core). Cursor-up escapes are used only on a real console
+ * (see fw_stdout_is_tty), and the block is clipped to the console height so a
+ * redraw can never scroll and desynchronise the line count. */
+static void all_live_frame(const int *ids, const int *off, const int *per, int n, int nthreads,
+                           int pin_base, const fw_progress *prog, double timeout_s, int *drawn) {
     if (*drawn > 0) printf("\033[%dA", *drawn);
-    for (int i = 0; i < n; ++i) {
+    int rows = fw_screen_rows();
+    int budget = rows - 6; /* banner, section, note and a couple of spare lines */
+    if (budget < 4) budget = 4;
+    int total = nthreads;
+    int shown = total;
+    int clipped = 0;
+    if (total > budget) {
+        shown = budget - 1; /* last line becomes the "and N more" note */
+        clipped = 1;
+    }
+    for (int t = 0; t < shown; ++t) {
+        int i = 0;
+        while (i < n - 1 && t >= off[i] + per[i]) ++i;
+        int k = t - off[i];
         uint64_t steps = 0, us = 0;
         char text[120];
-        for (int k = 0; k < per[i]; ++k) {
-            int t = off[i] + k;
-            uint64_t s1 = 0, e1 = 0;
-            fw_progress_read(&prog[t], &s1, &e1, text, sizeof(text));
-            steps += s1;
-            if (e1 > us) us = e1;
-        }
-        char raw[48], grouped[64], rate[24], ts[24], tail[96];
+        fw_progress_read(&prog[t], &steps, &us, text, sizeof(text));
+        char raw[48], grouped[64], rate[24], ts[24], tail[96], core[16];
         snprintf(raw, sizeof(raw), "%llu", (unsigned long long)steps);
         fw_group_commas(raw, grouped, sizeof(grouped));
         double el = (double)us / 1000.0;
@@ -863,6 +877,21 @@ static void all_live_frame(const int *ids, const int *off, const int *per, int n
         } else {
             snprintf(tail, sizeof(tail), "%s", ts);
         }
+        /* Pin target from --pin (worker t -> base+t, wrapping), with the core the
+           worker actually ran on appended as a mismatch mark: `c02*` means the
+           affinity request has not taken effect (yet, or at all). Without --pin
+           the column shows the observed CPU only. */
+        int hw = fw_logical_cores();
+        int want = pin_base >= 0 ? (pin_base + t) % hw : -1;
+        int cpu = fw_progress_cpu(&prog[t]);
+        if (want > 999) want = 999; /* keep the column fixed-width even on absurd core counts */
+        if (cpu > 999) cpu = 999;
+        if (want >= 0)
+            snprintf(core, sizeof(core), "c%02d%s", want, (cpu >= 0 && cpu != want) ? "*" : "");
+        else if (cpu >= 0)
+            snprintf(core, sizeof(core), "c%02d", cpu);
+        else
+            snprintf(core, sizeof(core), "--");
         const fw_fmt *f = fw_fmt_by_id(ids[i]);
         /* The block is redrawn with cursor-up, so a line that wraps would break
            the line count; keep the value field inside 34 columns like the
@@ -875,10 +904,19 @@ static void all_live_frame(const int *ids, const int *off, const int *per, int n
             disp[33] = '.';
             disp[34] = '\0';
         }
-        printf("\r\033[K\033[2m[%16s]\033[0m \033[1m%-11s\033[0m = %-26s \033[2m%s\033[0m  "
-               "\033[32m%9s\033[0m steps/s\n",
-               grouped, f ? f->name : "?", disp, tail, rate);
-        *drawn = i + 1;
+        printf("\r\033[K\033[2m[%16s]\033[0m \033[1m%-11s\033[0m \033[2mw%d/%d %s\033[0m = %-26s "
+               "\033[2m%s\033[0m  \033[32m%9s\033[0m steps/s\n",
+               grouped, f ? f->name : "?", k + 1, per[i], core, disp, tail, rate);
+    }
+    *drawn = shown;
+    if (clipped) {
+        char note[160];
+        snprintf(note, sizeof(note),
+                 fw_tr("… 另有 %d 个线程未显示（终端高 %d 行；结束表格按格式汇总）",
+                       "… %d more threads not shown (console height %d; the final table aggregates per format)"),
+                 total - shown, rows);
+        printf("\r\033[K\033[2m%s\033[0m\n", note);
+        *drawn = shown + 1;
     }
     fflush(stdout);
 }
@@ -972,7 +1010,8 @@ static int run_all(void) {
     int per[32];
     int nthreads = 0;
     for (int i = 0; i < n; ++i) {
-        per[i] = (njobs > 0 && jobs[i] > 0) ? jobs[i] : 1;
+        /* a format that failed to resolve gets no workers, so off[] stays exact */
+        per[i] = fw_fmt_by_id(ids[i]) ? ((njobs > 0 && jobs[i] > 0) ? jobs[i] : 1) : 0;
         nthreads += per[i];
     }
 
@@ -1045,8 +1084,8 @@ static int run_all(void) {
         if (!live_ui) cui_table_header();
         if (live_ui) {
             snprintf(s1, sizeof(s1),
-                     fw_tr("已启动 %d 个 worker；实时块每 %lld ms 刷新一次",
-                           "started %d workers; the live block refreshes every %lld ms"),
+                     fw_tr("已启动 %d 个 worker；实时块每 %lld ms 刷新一次，每线程一行",
+                           "started %d workers; the live block refreshes every %lld ms, one line per thread"),
                      nthreads, live_ms);
         } else {
             snprintf(s1, sizeof(s1),
@@ -1055,6 +1094,14 @@ static int run_all(void) {
                      nthreads);
         }
         cui_note(s1);
+        if (g_pin_core >= 0) {
+            int hw = fw_logical_cores();
+            snprintf(s1, sizeof(s1),
+                     fw_tr("绑核：worker t → 逻辑核 (%d+t) mod %d，逐线程固定，结束复位",
+                           "affinity: worker t -> core (%d+t) mod %d, fixed per thread, released on exit"),
+                     g_pin_core, hw);
+            cui_note(s1);
+        }
         fflush(stdout);
     }
 
@@ -1079,6 +1126,7 @@ static int run_all(void) {
                 args[t].slot = i;
                 args[t].prog = live_ui ? &prog[t] : NULL;
                 args[t].running = live_ui ? &running : NULL;
+                args[t].pin_core = g_pin_core >= 0 ? (g_pin_core + t) % fw_logical_cores() : -1;
                 if (live_ui) atomic_fetch_add(&running, 1);
                 threads[t] = fw_thread_start(worker_main, &args[t]);
                 /* A thread that never started must not leave the counter up, or the
@@ -1090,7 +1138,8 @@ static int run_all(void) {
         if (live_ui) {
             double interval = (double)live_ms;
             while (atomic_load(&running) > 0) {
-                all_live_frame(ids, off, per, n, prog, (double)g_timeout_sec, &drawn);
+                all_live_frame(ids, off, per, n, nthreads, g_pin_core, prog, (double)g_timeout_sec,
+                               &drawn);
                 fw_sleep_ms(interval);
             }
         }
@@ -1580,14 +1629,14 @@ int main(int argc, char **argv) {
         fw_teardown_on_exit();
         return 2;
     }
-    if (strcmp(g_opt.mode, "all") == 0 && (g_pin_core >= 0 || g_boost_enabled || g_iron_preset || g_events_file)) {
+    if (strcmp(g_opt.mode, "all") == 0 && (g_boost_enabled || g_iron_preset || g_events_file)) {
         g_json = false;
         if (g_events_file) {
             fclose(g_events_file);
             g_events_file = NULL;
         }
-        cui_error(fw_tr("错误：--pin/--boost/--preset iron/--dump-events 仅在单格式有效",
-                        "error: --pin/--boost/--preset iron/--dump-events are single-format only"));
+        cui_error(fw_tr("错误：--boost/--preset iron/--dump-events 仅在单格式有效（--pin 可用于 -m all，逐线程绑核）",
+                        "error: --boost/--preset iron/--dump-events are single-format only (--pin works in -m all, one core per worker)"));
         fw_teardown_on_exit();
         return 2;
     }

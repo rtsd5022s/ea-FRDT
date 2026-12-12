@@ -7,7 +7,7 @@
 
 ea-FRDT（Extreme Architecture - Floating-point Rigorous Devil Test）是一个 C23 命令行浮点压测工具。它从一个浮点值出发反复步进（乘系数、乘相对 ULP、加绝对 ULP、减绝对 ULP），每步打印结果（`-q` 下静默），直到格式溢出到无穷、下溢到零、撞到 `2^120` 安全计数器、超时，或无进展而停止。工具不报告 GFLOPS，只回答一个问题：**这个格式在第几步、以什么位型、经过多少次运算后崩掉**。
 
-当前支持 17 种浮点格式，覆盖整数位级仿真（fp4…tf32）、纯软件二进制扩展精度（x87、fp128）、IEEE 754-2008 十进制 BID 与十进制 DPD 四条路线；没有原生浮点档，步进全部是整数运算，`double` 只用于起点解析与结果渲染。并发模式（`-m all`）为链上每个格式起 `-j` 个 worker（默认每格式 1 个），各跑完整格式链，不绑核、不提优先级。
+当前支持 17 种浮点格式，覆盖整数位级仿真（fp4…tf32）、纯软件二进制扩展精度（x87、fp128）、IEEE 754-2008 十进制 BID 与十进制 DPD 四条路线；没有原生浮点档，步进全部是整数运算，`double` 只用于起点解析与结果渲染。并发模式（`-m all`）为链上每个格式起 `-j` 个 worker（默认每格式 1 个），各跑完整格式链；默认不绑核、不提优先级，`--pin <base>` 可让 worker t 独占逻辑核 `(base+t) % 逻辑核数`。
 
 ## 17 种格式清单
 
@@ -108,12 +108,10 @@ src/
 2. 汇总警告；链含 DPD 或 Dec128 时打印二级红色 `[!!!]` 确认，最多等 10 秒按 `y`；其他键/超时返回 `cancelled`。该统一确认在 `-m all` 中执行。
 3. 打印 CPU 型号（CPUID leaf `0x80000002–4`）、逻辑核心数；物理核心 Windows 用 `GetLogicalProcessorInformation`，Linux 返回 `0`（跳过显示）。
 4. 按 `-j` 起 worker（`1`、`1,3,5`、`1-4`、`1,3-5`）；省略 = 全部逻辑核；越界编号丢弃。
-5. 每个 worker 绑核（Windows `SetThreadAffinityMask` + `THREAD_PRIORITY_TIME_CRITICAL`；Linux `pthread_setaffinity_np` + best-effort `SCHED_BATCH`/`nice(-5)`；失败降级为不绑），值拷贝格式链与参数。
-6. 监视器每 `-r` ms 刷新（`-m all` 默认 `1000`）；每 worker 一行：`[wN] 格式: 当前值 steps/s 已用时长 loop=N`。
-7. `LIVE:` 汇总当前段跨 worker 吞吐。
-8. 结束后每 worker 一节表：每格式步数、退出原因、单遍耗时（总墙钟在小节标题，不逐行重复）；`identity->stop` 行带 `†` 并在表后统一注释「起点即不动点」；末行给总步数、`worker × 格式` 计数、墙钟与总吞吐。
-9. 时间显示逐层 Y/M/D/H/M/S/ms，时长增长时各层都渲染。
-10. loop 显示：`-l 1` 省略 `loop=`；`-l N` 显示 `loop=当前/总数`；`-l -1` 显示 `loop=当前`。
+5. `--pin <base>` 时由 worker 自己绑核：链上第 t 个 worker 取 `(base+t) % 逻辑核数`（Windows `SetThreadAffinityMask`，Linux `pthread_setaffinity_np`，失败降级为不绑）；不带 `--pin` 则不绑。`--boost`/`--preset iron` 在本模式仍拒绝。值拷贝格式链与参数。
+6. 段头、列头与「已启动 N 个 worker」提示在起线程**之前**打印；监视器每 `-r` ms 刷新（`-m all` 默认 `1000`），每线程一行 `[步数] 格式 wK/N cXX = 值 耗时 steps/s`，按终端高度裁剪，`stdout` 不是终端时整块关闭。
+7. 结束后擦除实时块，原位补打汇总表：每格式一行（步数、耗时、步率、退出原因、终值）+ `total` 合计行 + 墙钟脚注。
+8. 时间显示逐层 Y/M/D/H/M/S/ms，时长增长时各层都渲染。10. loop 显示：`-l 1` 省略 `loop=`；`-l N` 显示 `loop=当前/总数`；`-l -1` 显示 `loop=当前`。
 
 ## BID 路线
 

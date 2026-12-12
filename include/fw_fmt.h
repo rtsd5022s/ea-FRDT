@@ -83,6 +83,7 @@ typedef struct {
     _Atomic uint64_t seq; /* even = stable, odd = a write is in flight */
     _Atomic uint64_t steps;
     _Atomic uint64_t elapsed_us;
+    _Atomic int cpu; /* logical CPU the worker last ran on, -1 when unknown */
     char value[120]; /* current value (+ bits when enabled), guarded by seq */
 } fw_progress;
 
@@ -90,6 +91,9 @@ typedef struct {
    `value` always ends up NUL-terminated ("" when nothing was published yet). */
 void fw_progress_read(const fw_progress *p, uint64_t *steps, uint64_t *elapsed_us, char *value,
                       size_t cap);
+
+/* Last logical CPU the publishing worker observed (-1 when unknown). */
+int fw_progress_cpu(const fw_progress *p);
 
 /* single-format walk; ui==NULL means quiet collection. */
 void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_step_mode sm,

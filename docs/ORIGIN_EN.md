@@ -77,7 +77,7 @@ So I added multi-threading. The first version spawned N workers, each running th
 
 Key decisions:
 
-**Core pinning.** The C++ version pinned each worker to a 0-based logical core (`SetThreadAffinityMask` + `THREAD_PRIORITY_TIME_CRITICAL` on Windows; `pthread_setaffinity_np` + best-effort `SCHED_BATCH`/`nice(-5)` on Linux). The C23 CLI kept the primitives (`fw_set_thread_affinity`, `fw_boost_thread_priority`) but exposes them only as the single-format `--pin` / `--boost` / `--preset iron` options: a chain has more workers than cores, so blanket pinning bought nothing and made runs machine-dependent.
+**Core pinning.** The C++ version pinned each worker to a 0-based logical core (`SetThreadAffinityMask` + `THREAD_PRIORITY_TIME_CRITICAL` on Windows; `pthread_setaffinity_np` + best-effort `SCHED_BATCH`/`nice(-5)` on Linux). The C23 CLI kept the primitives (`fw_set_thread_affinity`, `fw_boost_thread_priority`) and exposes them as `--pin` / `--boost` / `--preset iron`. `--pin` binds the single-format thread, or in `-m all` hands worker t the core `(base + t) % logical_cores`; nothing is bound by default — a chain has more workers than cores, so blanket pinning bought nothing and made runs machine-dependent, hence an explicit switch. `--boost` stays single-format only: N workers all at real-time priority would starve the machine's UI threads.
 
 **Cache-line isolation.** The C++ version padded every worker state to 64 bytes (`alignas(64)`) to avoid false sharing. The C23 rewrite removed the need entirely: each worker owns a private `worker_arg` that only it writes, and no counter is shared, so there is nothing to pad.
 

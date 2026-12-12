@@ -113,7 +113,7 @@ typedef struct {
 - 每个 worker 拿到起点与倍率的**按值拷贝**，只写自己的 `res`，从不碰别人的内存——因此没有锁、没有原子量、也不需要缓存行 padding：没有共享，就没有伪共享。
 - 主线程 join 全部线程后按行汇总：步数求和，耗时取单次遍历最大值，原因与末值取步数最多的那个 worker。
 - `-l N` 把整条链重复 N 遍并累加；`-l -1` 在该模式被拒绝，因为这里没有可中断的监视循环。
-- `--pin`、`--boost`、`--preset iron`、`--dump-events` 仅单格式可用；ALL 模式的 `--dump` 只写 256 字节头部，因为不同宽度的记录无法在同一条流里交织。
+- `--boost`、`--preset iron`、`--dump-events` 仅单格式可用；`--pin` 单格式与 ALL 都可用（ALL 下逐 worker 取 `(base+t) % 逻辑核数`）；ALL 模式的 `--dump` 只写 256 字节头部，因为不同宽度的记录无法在同一条流里交织。
 - 进程级进度镜像 `g_result` 在整个运行期间关闭：N 个线程时它没有唯一属主，所以没有任何线程去渲染或写它。
 
 ## 八、输入校验与安全
@@ -122,7 +122,7 @@ typedef struct {
 
 - 倍率必须是有限正数；数值起点必须有限；特殊起点（`min-normal`、`max-finite`）与数值起点互斥；
 - `--digits` 取 `-1` 或 `0..100`；`--steps` 取 `0..1000000000`；`--loop` 取 `-1` 或 `1..1000000`；`--pin` 必须是存在的核；
-- `--only`、`-j`、`-l` 只对 `-m all` 有效；`--pin`、`--boost`、`--preset iron`、`--dump-events` 只对单格式有效；
+- `--only`、`-j`、`-l` 只对 `-m all` 有效；`--boost`、`--preset iron`、`--dump-events` 只对单格式有效（`--pin` 两者皆可）；
 - `--pairwise` 只接受白名单 `dec32,dpd32`、`dec64,dpd64`、`f32,tf32`，且与 all/loop/only/jobs/steps/dump/pin/boost/events 互斥；
 - `--probe boundaries` 是独立模式，排斥项同上；
 - 未知格式、未知令牌、未知 `--showbits`、未知预设一律报错，不做兜底。
@@ -138,6 +138,6 @@ typedef struct {
 ## 十、验证
 
 - `ea-FRDT 0 --self-test`——1017 项：DPD 三元组往返、u128/u256 算术、打包/解包宽度、渲染冒烟。
-- `tests/run_tests.ps1`——端序与裸流 dump、95 条 CLI 契约、与退役 C++ 二进制的 dump 对拍（16/17 逐字节一致）、fp128 与 dec128 的精确模型 oracle，以及安装库并构建外部消费者的打包往返。
+- `tests/run_tests.ps1`——端序与裸流 dump、99 条 CLI 契约、与退役 C++ 二进制的 dump 对拍（16/17 逐字节一致）、fp128 与 dec128 的精确模型 oracle，以及安装库并构建外部消费者的打包往返。
 - `tests/run_format_matrix.ps1`——17 种格式加 pairwise/probe 模式。
 - `build-c23cmake/test_capi.exe`——C ABI 库，包含并发调用者。

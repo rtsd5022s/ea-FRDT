@@ -108,11 +108,16 @@ Anything else — another key, or no key — prints `已取消` / `cancelled` an
 
 | Option | Why |
 |---|---|
-| `--pin <core>` | a chain has many workers; hand-pinning one core is meaningless |
 | `--boost` / `--preset iron` | per-process scheduling tweaks belong to single-format runs |
 | `--dump-events <jsonl>` | one event stream cannot carry N interleaved walks |
 | `--dump-raw` | record widths differ per format; the file is discarded with a note |
 | `-l -1` | no monitor to interrupt |
+
+## Pinning
+
+`--pin <base>` is **per thread** here: worker t of the chain binds to logical core `(base + t) % logical_cores`, each worker calling `fw_set_thread_affinity` itself and `fw_restore_thread_scheduling` putting the full mask back on exit. An out-of-range `<base>` is an error (exit 2). Windows uses `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`; a failed bind is not an error — the live block marks that row's core with `*`. Off by default: a chain usually has more workers than cores, and blanket pinning makes results machine-dependent. Turn it on when you run one worker per core and want migration noise out of the timings.
+
+`--boost` and `--preset iron` stay rejected: N workers all raised to `THREAD_PRIORITY_TIME_CRITICAL` would starve the UI threads of the whole machine, and that is not a risk a bulk flag should take on the user's behalf.
 
 `--dump <file>` is accepted but writes only the 256-byte schema-v2 header (record count 0) plus a note: records of different widths cannot be interleaved in one stream. Use single-format mode for record-level dumps.
 
@@ -133,16 +138,21 @@ wall 1.006 s · 1,267 steps · 1.00 workers/format · 1 pass(es)
 
 Step counts are grouped in threes; `elapsed_ms` is the longest chain of that format, `steps/s` is recomputed from that format's steps over its own elapsed time; the totals row sums the formats and reports process wall clock, and the footnote adds the workers/format ratio and pass count. `-q` prints no table at all (`--json` likewise emits no table).
 
-The banner and the `== -m all concurrent walk ==` header are printed **before** any thread starts, followed by a "started N workers; the live block refreshes every X ms" note.
+The banner and the `== -m all concurrent walk ==` header are printed **before** any thread starts, followed by a "started N workers; the live block refreshes every X ms, one line per thread" note (plus a core-mapping note when `--pin` is in play).
 
-When `stdout` is a terminal, a live block takes over immediately: one line per format, redrawn in place with an ANSI cursor-up plus `\r\033[K`, at the `-r/--refresh` cadence (1000 ms by default):
+When `stdout` is a terminal, a live block takes over immediately: **one line per thread** (not per format), redrawn in place with an ANSI cursor-up plus `\r\033[K`, at the `-r/--refresh` cadence (1000 ms by default):
 
 ```
-[              15] FP16        = 1.335938e0                 288.378 ms          52 steps/s
-[           2,047] Dec32[BID]  = 300.823100e+3              1.002 s             636 steps/s
+[              15] FP16        w1/2 c02 = 1.335938e0                 288.378 ms          52 steps/s
+[              15] FP16        w2/2 c03 = 1.335938e0                 286.914 ms          52 steps/s
+[           2,047] Dec32[BID]  w1/1 c04 = 300.823100e+3              1.002 s             636 steps/s
 ```
 
-The bracket holds that format's step total across all workers (thousands grouping), the value follows `=` (with the bit pattern appended under `--showbits`), then the longest chain's elapsed time and the format's step rate; with `-t/--timeout` a `elapsed / cap  percent` tail is added. The step total is not known in advance, so there is no `done/total` counter and no percent progress like the single-format line has.
+The fields are: that thread's step count (thousands grouping), the format name, `wK/N` (worker K of N for this format), the logical core it actually ran on, the current value after `=` (bit pattern appended under `--showbits`), that thread's elapsed time and its step rate; with `-t/--timeout` a `elapsed / cap  percent` tail is added. The step total is not known in advance, so there is no `done/total` counter and no percent progress like the single-format line has.
+
+The core column reports what the worker actually observed (`GetCurrentProcessorNumber` / `sched_getcpu`), not an echo of the `--pin` argument: with `--pin <base>` it shows the target `base+t` (t = thread index, wrapped by the logical core count) and appends `*` when the observed core disagrees — a fresh thread not migrated yet, or a bind the OS refused. Without `--pin` it shows the observed core alone.
+
+The block is height-capped to the terminal (`fw_screen_rows()`, 6 rows reserved): when the thread count exceeds the room, only the first `rows-7` rows are drawn and the last line becomes `… N more threads not shown (terminal M rows; the final table aggregates per format)`. The block therefore never wraps or scrolls, so the cursor-up count stays exact.
 
 When every walk finishes the block is erased and the table is written where it stood (header + rows + totals + footnote). With `stdout` redirected (pipe, file, CI log) the block stays off and the earlier shape applies — header first, rows at the end — announced by a `stdout is not a terminal, live block off` note, and the output carries no cursor control sequences. `-q` drops both the block and the table, as does `--json`.
 

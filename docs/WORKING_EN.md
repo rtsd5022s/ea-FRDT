@@ -113,7 +113,7 @@ typedef struct {
 - Each worker gets a **by-value copy** of the start value and factor, writes only its own `res`, and never touches another worker's memory — no lock, no atomic, no cache-line padding, because nothing is shared.
 - The main thread joins everybody and aggregates per row: steps are summed, elapsed takes the maximum single walk, and reason/value come from the worker that ran the most steps.
 - `-l N` repeats the whole chain N times and accumulates; `-l -1` is rejected in this mode because there is no monitor loop to interrupt.
-- `--pin`, `--boost`, `--preset iron` and `--dump-events` are single-format only; `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
+- `--boost`, `--preset iron` and `--dump-events` are single-format only; `--pin` works in both (in ALL mode worker t gets `(base + t) % logical_cores`); `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
 - The process-global progress mirror (`g_result`) is switched off for the run: with N threads there is no single owner, so no thread renders or writes it.
 
 ## 8. Input Validation and Safety
@@ -122,7 +122,7 @@ Validation happens before any worker starts, and every rejection goes to stderr 
 
 - factor must be finite and positive; start must be finite when numeric; special starts (`min-normal`, `max-finite`) are mutually exclusive with a numeric start;
 - `--digits` is `-1` or `0..100`; `--steps` is `0..1000000000`; `--loop` is `-1` or `1..1000000`; `--pin` must be an existing core;
-- `--only`, `-j`, `-l` only apply to `-m all`; `--pin`, `--boost`, `--preset iron`, `--dump-events` only to a single format;
+- `--only`, `-j`, `-l` only apply to `-m all`; `--boost`, `--preset iron`, `--dump-events` only to a single format (`--pin` applies to both);
 - `--pairwise` accepts only the whitelist `dec32,dpd32`, `dec64,dpd64`, `f32,tf32` and conflicts with all/loop/only/jobs/steps/dump/pin/boost/events;
 - `--probe boundaries` is a standalone mode with the same exclusions;
 - unknown formats, tokens, `--showbits` values and presets are errors, not fallbacks.
@@ -138,6 +138,6 @@ The presentation layer is one module (`fw_cui.c`): banner, section rules, key/va
 ## 10. Verification
 
 - `ea-FRDT 0 --self-test` — 1017 checks: DPD triplet round-trip, u128/u256 arithmetic, pack/unpack widths, render smoke tests.
-- `tests/run_tests.ps1` — endian and raw dump checks, 95 CLI contract assertions (step 6 calls `tests/verify_cli_contract.ps1`), dump parity against the retired C++ binary (16/17 byte-identical), exact-model oracles for fp128 and dec128, and a packaging round trip that installs the library and builds an external consumer.
+- `tests/run_tests.ps1` — endian and raw dump checks, 99 CLI contract assertions (step 6 calls `tests/verify_cli_contract.ps1`), dump parity against the retired C++ binary (16/17 byte-identical), exact-model oracles for fp128 and dec128, and a packaging round trip that installs the library and builds an external consumer.
 - `tests/run_format_matrix.ps1` — all 17 formats plus the pairwise/probe modes.
 - `build-c23cmake/test_capi.exe` — the C ABI library, including concurrent callers.
