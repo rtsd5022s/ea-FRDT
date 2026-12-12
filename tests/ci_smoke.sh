@@ -18,6 +18,17 @@ CC="${CC:-cc}"
 GEN="${GEN:-}"
 PY="${PY:-python3}"
 
+# MSYS2: /usr/bin holds MSYS-native tools that link against msys-2.0.dll and read
+# "D:/x" as a relative path. The matrix wants /clang64/bin or /ucrt64/bin, so put
+# that first instead of trusting the inherited PATH order.
+if [ -n "${MSYSTEM:-}" ]; then
+    msys_prefix="/$(printf '%s' "$MSYSTEM" | tr '[:upper:]' '[:lower:]')"
+    if [ -d "$msys_prefix/bin" ]; then
+        PATH="$msys_prefix/bin:$PATH"
+        export PATH
+    fi
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build-ci"
 BUILD_EX="$ROOT/build-ci-examples"
@@ -42,6 +53,8 @@ note "toolchain"
 "$CC" --version | head -1
 cmake --version | head -1
 "$PY" --version
+echo "  cc:    $(command -v "$CC")"
+echo "  cmake: $(command -v cmake)"
 
 note "configure"
 if ! cmake -S "$ROOT" -B "$BUILD" "${GENARG[@]}" \
