@@ -30,24 +30,28 @@ jobs:
             cc: gcc
             gen: ""
             msys: ""
+            pkgs: ""
             shell: bash
           - name: linux-clang
             os: ubuntu-24.04
             cc: clang
             gen: ""
             msys: ""
+            pkgs: ""
             shell: bash
           - name: windows-clang64
             os: windows-latest
-            cc: clang
+            cc: /clang64/bin/clang
             gen: Ninja
             msys: clang64
+            pkgs: mingw-w64-clang-x86_64-toolchain
             shell: msys2 {0}
           - name: windows-ucrt64-gcc
             os: windows-latest
-            cc: gcc
+            cc: /ucrt64/bin/gcc
             gen: Ninja
             msys: ucrt64
+            pkgs: mingw-w64-ucrt-x86_64-toolchain
             shell: msys2 {0}
     defaults:
       run:
@@ -68,7 +72,7 @@ jobs:
           msystem: ${{ matrix.msys }}
           update: true
           install: >-
-            ${{ matrix.msys == 'clang64' && 'clang' || 'gcc' }}
+            ${{ matrix.pkgs }}
             cmake
             ninja
             python
