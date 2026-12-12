@@ -52,7 +52,12 @@ pkg-config output valid.
   column, a `total` row and a wall-clock/aggregate-rate footnote; `--pairwise` and
   `--probe boundaries` use the same column shape. `-q`, `--json`, `--dump` and
   `--dump-events` keep the terse output.
-- **`tests/verify_cli_contract.ps1` section M** (9 checks, 88 total): locks the engine card,
+- **`-m all` announces itself before working.** The banner, section header and column
+  header now print before the first thread starts, with a `started N workers; this mode has
+  no live line` note; previously every line was emitted after the last join, so a chain with
+  `delay_ms` set looked like a dead process (and Ctrl+C leaves nothing, since the SIGINT path
+  `_Exit`s without flushing). Rows and the totals row still arrive at the end.
+- **`tests/verify_cli_contract.ps1` section M** (11 checks, 90 total): locks the engine card,
   the throughput column, the summary card, the start bit pattern, `-q` suppressing both cards
   while keeping the footer, and an unaffected `-m all --json` shape.
 - **Library packaging.** `libeafrdt` is now installable and consumable: `cmake --install`

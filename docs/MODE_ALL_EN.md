@@ -133,6 +133,8 @@ wall 1.006 s · 1,267 steps · 1.00 workers/format · 1 pass(es)
 
 Step counts are grouped in threes; `elapsed_ms` is the longest chain of that format, `steps/s` is recomputed from that format's steps over its own elapsed time; the totals row sums the formats and reports process wall clock, and the footnote adds the workers/format ratio and pass count. `-q` prints no table at all (`--json` likewise emits no table).
 
+The banner, the `== -m all concurrent walk ==` header and the table header are printed **before** any thread starts, together with a "started N workers; this mode has no live line" note. Concurrent mode has no per-step monitor, so a large `delay_ms` or a long chain leaves the screen static for minutes; that note is the only sign the process is alive, and rows plus the totals row arrive when every walk finishes.
+
 `--json` (machine readable, one line, no table):
 
 ```json

@@ -237,6 +237,12 @@ $ec = Invoke-Cli @('1','-t','1','-q','-m','all','--only','f32,dec32','-y','--jso
 $m9t = if (Test-Path $m9) { Get-Content $m9 -Raw } else { '' }
 Check ($ec -eq 0 -and $m9t.TrimStart().StartsWith('{')) "M9 all-mode JSON unaffected by display work"
 
+$m10 = Join-Path $TmpDir 'm10.out'
+$ec = Invoke-Cli @('1','-t','1','-m','all','--only','f32','-y') $m10 (Join-Path $TmpDir 'm10.err')
+$m10t = if (Test-Path $m10) { Get-Content $m10 -Raw } else { '' }
+Check ($ec -eq 0 -and $m10t.Contains('engine') -and $m10t.Contains('total')) "M10 all-mode human table prints header and totals"
+Check ($m10t -match 'worker') "M11 all-mode announces its worker count up front"
+
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
 exit 0

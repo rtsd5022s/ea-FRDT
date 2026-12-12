@@ -938,6 +938,31 @@ static int run_all(void) {
         if (f) snprintf(agg[i].name, sizeof(agg[i].name), "%s", f->name);
     }
 
+    /* Human output starts before the workers do: ALL mode has no per-step monitor,
+       so a slow chain (delay_ms) would otherwise leave the terminal blank for
+       minutes and look like a dead process. */
+    bool human = !g_json && !g_opt.quiet;
+    if (human) {
+        char s1[256], s2[256];
+        snprintf(s1, sizeof(s1), "%s · %s", FW_CC_NAME, fw_cpu_brand());
+        snprintf(s2, sizeof(s2),
+                 fw_tr("%d 种格式 · %d worker · %s · delay %.3f ms · timeout %d s · 起点 %s",
+                       "%d formats · %d workers · %s · delay %.3f ms · timeout %d s · start %s"),
+                 n, nthreads,
+                 g_opt.only_csv && *g_opt.only_csv ? fw_tr("--only 子集", "--only subset")
+                                                   : fw_tr("默认链", "default chain"),
+                 g_opt.delay_ms, (int)g_timeout_sec, start_kind_name(g_opt.start_kind));
+        cui_banner(s1, s2);
+        cui_section(fw_tr("-m all 并发遍历", "-m all concurrent walk"));
+        cui_table_header();
+        snprintf(s1, sizeof(s1),
+                 fw_tr("已启动 %d 个 worker；本模式没有实时行，各行在全部遍历结束后一次打印",
+                       "started %d workers; this mode has no live line, rows print when all walks finish"),
+                 nthreads);
+        cui_note(s1);
+        fflush(stdout);
+    }
+
     double t0 = fw_now_ms();
     for (int pass = 0; pass < passes; ++pass) {
         int t = 0;
@@ -1014,16 +1039,8 @@ static int run_all(void) {
         fputs(sb_str(&sb), stdout);
         sb_free(&sb);
     } else {
-        if (!g_opt.quiet) {
-            char s1[256], s2[192];
-            snprintf(s1, sizeof(s1), "%s · %s", FW_CC_NAME, fw_cpu_brand());
-            snprintf(s2, sizeof(s2), fw_tr("%d 种格式 · %d worker · %s", "%d formats · %d workers · %s"),
-                     n, nthreads,
-                     g_opt.only_csv && *g_opt.only_csv ? fw_tr("--only 子集", "--only subset")
-                                                       : fw_tr("默认链", "default chain"));
-            cui_banner(s1, s2);
-            cui_section(fw_tr("-m all 并发遍历", "-m all concurrent walk"));
-            cui_table_header();
+        if (human) {
+            char s1[256];
             fw_u128 total_steps;
             fw_u128_zero(&total_steps);
             for (int i = 0; i < n; ++i) {
