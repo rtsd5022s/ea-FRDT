@@ -1,0 +1,48 @@
+# 编译产物
+*.exe
+*.a
+*.o
+*.obj
+*.dll
+*.bin
+
+# CMake / 本地构建目录 / 发布打包目录
+build/
+build-*/
+dist/
+
+# 临时文件
+v.txt
+e.txt
+out.txt
+*.tmp
+compile_err.txt
+err.txt
+err2.txt
+perr.txt
+smoke.txt
+check.txt
+gh.exe
+gh.zip
+build.ps1
+test_all.ps1
+prot.json
+notes.txt
+
+# 调试运行日志快照（终端输出，不入库；本地文件可保留在磁盘）
+t1.txt
+
+# 测试目录：仅提交脚本，样本 bin 与临时构建产物不入库
+tests/tmp/
+
+# 备份目录
+backup/
+
+# IDE
+.vscode/
+.idea/
+*.user
+
+# OS
+Thumbs.db
+Desktop.ini

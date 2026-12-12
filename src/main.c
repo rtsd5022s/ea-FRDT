@@ -1,0 +1,1295 @@
+/* main.c — ea-FRDT CLI (C23). One entry point, all historical flags. */
+#include "fw.h"
+#include "fw_cui.h"
+#include "fw_dump.h"
+#include "fw_fmt.h"
+#include "fw_plat.h"
+#include "fw_str.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* CMake passes FW_CC_NAME as "<compiler id> <version>"; a bare clang/gcc build
+   derives the same shape from the preprocessor so the JSON never lies about
+   which compiler produced the binary. */
+#ifndef FW_CC_NAME
+#define FW_FWSTR_(x) #x
+#define FW_FWXSTR_(x) FW_FWSTR_(x)
+#if defined(__clang__)
+#define FW_CC_NAME "Clang " FW_FWXSTR_(__clang_major__) "." FW_FWXSTR_(__clang_minor__) "." FW_FWXSTR_(__clang_patchlevel__)
+#elif defined(__GNUC__)
+#define FW_CC_NAME "GCC " FW_FWXSTR_(__GNUC__) "." FW_FWXSTR_(__GNUC_MINOR__) "." FW_FWXSTR_(__GNUC_PATCHLEVEL__)
+#else
+#define FW_CC_NAME "unknown"
+#endif
+#endif
+
+typedef struct {
+    const char *mode;
+    double delay_ms;
+    bool has_delay;
+    fw_start_kind start_kind;
+    fw_step_mode step_mode;
+    fw_disp_fmt disp_fmt;
+    double start_val;   /* NAN = default */
+    double factor;
+    int digits;
+    fw_show_bits show_bits;
+    const char *jobs_spec;
+    const char *only_csv;
+    const char *pairwise_csv;
+    const char *probe_target;
+    long long refresh_ms;
+    bool quiet;
+    bool refresh_explicit;
+    int loop_count;
+} options;
+
+static options g_opt = {"f32", 0, false, FW_START_DEFAULT, FW_STEP_X102, FW_DISP_ENG, NAN, 1.02, 6,
+                        FW_BITS_OFF, NULL, NULL, NULL, NULL, 0, false, false, 1};
+
+/* ------------------------------------------------------------------- helpers */
+static int parse_int_arg(const char *s, long long *out) {
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    long long v = strtoll(s, &end, 10);
+    if (!end || *end != '\0') return 0;
+    *out = v;
+    return 1;
+}
+
+static void json_escaped(fw_sb *sb, const char *s) {
+    char buf[512];
+    fw_json_escape(s, buf, sizeof(buf));
+    sb_put(sb, buf);
+}
+
+static const char *step_token(fw_step_mode sm) {
+    switch (sm) {
+        case FW_STEP_MUL_ULP: return "mululp";
+        case FW_STEP_ADD_ULP: return "addulp";
+        case FW_STEP_SUB_ULP: return "subulp";
+        default: return "x1.02";
+    }
+}
+
+static const char *preset_token(void) { return g_iron_preset ? "iron" : "default"; }
+
+static void json_system(fw_sb *sb) {
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "\"system\":{\"hardware_threads\":%d,\"physical_threads\":%d,\"hires_timer\":%s,"
+             "\"affinity\":%s,\"compiler\":\"%s\",\"c_std\":\"c23\",\"cpu\":\"%s\"}",
+             fw_logical_cores(), fw_physical_cores(),
+             fw_hires_timer_effective() ? "true" : "false",
+             fw_affinity_available() ? "true" : "false", FW_CC_NAME, fw_cpu_brand());
+    sb_put(sb, buf);
+}
+
+/* --------------------------------------------------------------- start values */
+static fw_val start_of(const fw_fmt *f, fw_start_kind sk, double val) {
+    if (sk == FW_START_DEFAULT) return fw_val_from_double(f, val, sk, NULL);
+    fw_val v = fw_val_zero_of(f);
+    v.kind = (uint32_t)f->kind;
+    switch (f->kind) {
+        case FK_BIN:
+            if (sk == FW_START_SUBNORMAL) {
+                v.man = 1;
+                v.exp = 1 - f->bias;
+            } else if (sk == FW_START_MIN_NORMAL) {
+                v.man = 1ULL << f->M;
+                v.exp = 1 - f->bias;
+            } else {
+                v.exp = f->bias;
+                v.man = (1ULL << (f->M + 1)) - 1ULL;
+            }
+            return v;
+        case FK_X87:
+            if (sk == FW_START_SUBNORMAL) {
+                v.man = 1;
+                v.exp = 1 - 16383;
+            } else if (sk == FW_START_MIN_NORMAL) {
+                v.man = 1ULL << 63;
+                v.exp = 1 - 16383;
+            } else {
+                v.exp = 16383;
+                v.man = ~0ULL;
+            }
+            return v;
+        case FK_Q128:
+            if (sk == FW_START_SUBNORMAL) {
+                v.lo = 1;
+                v.exp = 1 - 16383;
+            } else if (sk == FW_START_MIN_NORMAL) {
+                v.man = 1ULL << 63;
+                v.exp = 1 - 16383;
+            } else {
+                v.exp = 16383;
+                v.man = ~0ULL;
+                v.lo = (1ULL << 48) - 1;
+            }
+            return v;
+        default:
+            return fw_val_from_double(f, 1.0, sk, NULL);
+    }
+}
+
+/* ------------------------------------------------------------------ baseline */
+static int load_baseline(const char *path, const char *key, fw_u128 *steps, int *reason) {
+    if (!path || !*path) return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    fseek(fp, 0, SEEK_END);
+    long n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (n <= 0 || n > (1 << 20)) {
+        fclose(fp);
+        return 0;
+    }
+    char *buf = (char *)malloc((size_t)n + 1);
+    if (!buf) {
+        fclose(fp);
+        return 0;
+    }
+    size_t got = fread(buf, 1, (size_t)n, fp);
+    buf[got] = '\0';
+    fclose(fp);
+
+    int found = 0;
+    char needle[128];
+    snprintf(needle, sizeof(needle), "\"%s\"", key);
+    char *p = strstr(buf, needle);
+    if (p) {
+        char *q = strstr(p, "\"steps\"");
+        if (q) {
+            q = strchr(q, ':');
+            if (q) {
+                char *e = NULL;
+                unsigned long long v = strtoull(q + 1, &e, 10);
+                *steps = fw_u128_from_u64(v);
+                found = 1;
+                char *r = strstr(q, "\"reason\"");
+                if (r) {
+                    r = strchr(r, ':');
+                    if (r) {
+                        r = strchr(r, '"');
+                        if (r) {
+                            r++;
+                            char tok[32];
+                            size_t i = 0;
+                            while (*r && *r != '"' && i < sizeof(tok) - 1) tok[i++] = *r++;
+                            tok[i] = '\0';
+                            for (int k = 0; k <= FW_R_FIXED; ++k)
+                                if (strcmp(tok, fw_reason_token(k)) == 0) *reason = k;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    free(buf);
+    return found;
+}
+
+/* ------------------------------------------------------------- single JSON */
+static void emit_single_json(void) {
+    if (!g_json) return;
+    if (g_fmt_name[0] && strcmp(g_fmt_name, "all") == 0) return;
+    fw_sb sb;
+    sb_init(&sb);
+    char buf[512];
+    char steps[40];
+    fw_u128_to_dec(&g_result.steps, steps, sizeof(steps));
+    double rate = g_result.elapsed_ms > 0.0 ? (double)fw_u128_bit_length(&g_result.steps) : 0.0;
+    (void)rate;
+    char fixed[40] = "0";
+    if (!fw_u128_is_zero(&g_fixed_steps)) fw_u128_to_dec(&g_fixed_steps, fixed, sizeof(fixed));
+
+    sb_put(&sb, "{\"tool\":\"ea-FRDT\",\"version\":\"" FW_VERSION "\",\"format\":\"");
+    json_escaped(&sb, g_fmt_name);
+    snprintf(buf, sizeof(buf), "\",\"steps\":%s,", steps);
+    sb_put(&sb, buf);
+    snprintf(buf, sizeof(buf), "\"elapsed_ms\":%.3f,\"elapsed_s\":%.6f,", g_result.elapsed_ms,
+             g_result.elapsed_ms / 1000.0);
+    sb_put(&sb, buf);
+    char ssteps[40];
+    fw_u128_to_dec(&g_result.steps, ssteps, sizeof(ssteps));
+    double sv = strtod(ssteps, NULL);
+    double spr = g_result.elapsed_ms > 0.0 ? sv / (g_result.elapsed_ms / 1000.0) : 0.0;
+    snprintf(buf, sizeof(buf), "\"steps_per_sec\":%.3f,\"reason\":\"%s\",\"final_value\":\"",
+             spr, fw_reason_token(g_result.reason));
+    sb_put(&sb, buf);
+    json_escaped(&sb, g_result.cur_value);
+    sb_put(&sb, "\",\"params\":{");
+    snprintf(buf, sizeof(buf),
+             "\"start\":%.17g,\"factor\":%.17g,\"step_mode\":\"%s\",\"digits\":%d,\"delay_ms\":%.3f,"
+             "\"timeout_s\":%d,\"loop\":%d,\"fixed_steps\":\"%s\",\"max_seconds\":%d,\"preset\":\"%s\"},",
+             g_json_start, g_json_factor, step_token((fw_step_mode)g_json_step_mode), g_json_digits,
+             g_json_delay_ms, g_timeout_sec, g_json_loop, fixed, g_max_seconds, preset_token());
+    sb_put(&sb, buf);
+    json_system(&sb);
+    if (g_sample_window_ms > 0) {
+        snprintf(buf, sizeof(buf),
+                 ",\"throughput\":{\"window_ms\":%lld,\"min\":%.3f,\"avg\":%.3f,\"p95\":%.3f,\"max\":%.3f}",
+                 g_sample_window_ms, g_rate_min, g_rate_avg, g_rate_p95, g_rate_max);
+        sb_put(&sb, buf);
+    }
+    if (g_compare_path[0]) {
+        fw_u128 bsteps;
+        int breason = -1;
+        if (load_baseline(g_compare_path, g_compare_key, &bsteps, &breason)) {
+            int same = fw_u128_cmp(&bsteps, &g_result.steps) == 0 && breason == g_result.reason;
+            char bdec[40];
+            fw_u128_to_dec(&bsteps, bdec, sizeof(bdec));
+            snprintf(buf, sizeof(buf), ",\"baseline_compare\":{\"available\":true,\"match\":%s,\"steps\":%s,\"reason\":\"%s\"}",
+                     same ? "true" : "false", bdec, fw_reason_token(breason));
+        } else {
+            snprintf(buf, sizeof(buf), ",\"baseline_compare\":{\"available\":false}");
+        }
+    } else {
+        snprintf(buf, sizeof(buf), ",\"baseline_compare\":{\"available\":false}");
+    }
+    sb_put(&sb, buf);
+    snprintf(buf, sizeof(buf), ",\"timestamp\":%lld}\n", (long long)time(NULL));
+    sb_put(&sb, buf);
+    fputs(sb_str(&sb), stdout);
+    fflush(stdout);
+    sb_free(&sb);
+}
+
+/* ---------------------------------------------------------------- self-test */
+static int run_self_test(void) {
+    int fails = 0;
+    int checks = 0;
+
+    /* 1) DPD triplet encode/decode round-trip */
+    for (unsigned d = 0; d < 1000; ++d) {
+        unsigned a = d / 100, b = (d / 10) % 10, c = d % 10;
+        unsigned code = 0;
+        extern unsigned dpd_encode3(unsigned, unsigned, unsigned);
+        extern void dpd_decode3(unsigned, unsigned *, unsigned *, unsigned *);
+        code = dpd_encode3(a, b, c);
+        unsigned x, y, z;
+        dpd_decode3(code, &x, &y, &z);
+        ++checks;
+        if (x != a || y != b || z != c) ++fails;
+    }
+
+    /* 2) binary round-trip: encode a handful of doubles, multiply by 1.0, compare text */
+    const char *toks[] = {"fp4", "fp6", "fp8", "fp8-e5m2", "f16", "bf16", "tf32", "f32", "f64"};
+    for (size_t i = 0; i < sizeof(toks) / sizeof(toks[0]); ++i) {
+        const fw_fmt *f = fw_fmt_by_token(toks[i]);
+        if (!f) {
+            ++fails;
+            continue;
+        }
+        fw_val a = fw_val_from_double(f, 1.5, FW_START_DEFAULT, NULL);
+        fw_val b = fw_val_from_double(f, 2.0, FW_START_DEFAULT, NULL);
+        fw_val r = fw_val_mul(f, a, b);
+        char txt[64];
+        fw_val_render(f, &r, FW_DISP_SCI, 3, txt, sizeof(txt));
+        ++checks;
+        if (strncmp(txt, "3", 1) != 0) ++fails;
+    }
+
+    /* 3) identity walks terminate on the narrow formats */
+    for (size_t i = 0; i < 4; ++i) {
+        const fw_fmt *f = fw_fmt_by_token(toks[i]);
+        if (!f) continue;
+        fw_val s = fw_val_from_double(f, 1.0, FW_START_DEFAULT, NULL);
+        fw_val fc = fw_val_factor(f, 1.02, FW_STEP_X102);
+        fw_result r;
+        int saved_json = g_json;
+        g_json = 0;
+        int saved_timeout = g_timeout_sec;
+        g_timeout_sec = 0;
+        fw_u128 saved_fixed = g_fixed_steps;
+        fw_u128_zero(&g_fixed_steps);
+        fw_walk_format(f, &s, &fc, FW_STEP_X102, 0.0, 0, FW_BITS_OFF, FW_DISP_ENG, 6, &r, false);
+        g_fixed_steps = saved_fixed;
+        g_timeout_sec = saved_timeout;
+        g_json = saved_json;
+        ++checks;
+        if (r.reason != FW_R_IDENTITY) ++fails;
+    }
+
+    /* 4) decimal engines terminate and render */
+    const char *dtoks[] = {"dec32", "dec64", "dpd32", "dpd64"};
+    for (size_t i = 0; i < sizeof(dtoks) / sizeof(dtoks[0]); ++i) {
+        const fw_fmt *f = fw_fmt_by_token(dtoks[i]);
+        if (!f) {
+            ++fails;
+            continue;
+        }
+        fw_val s = fw_val_from_double(f, 1.0, FW_START_DEFAULT, NULL);
+        fw_val fc = fw_val_factor(f, 1.02, FW_STEP_X102);
+        fw_result r;
+        fw_u128 saved_fixed = g_fixed_steps;
+        fw_u128_zero(&g_fixed_steps);
+        fw_walk_format(f, &s, &fc, FW_STEP_X102, 0.0, 0, FW_BITS_OFF, FW_DISP_ENG, 6, &r, false);
+        g_fixed_steps = saved_fixed;
+        ++checks;
+        if (!r.done || r.cur_value[0] == '\0') ++fails;
+    }
+
+    printf("%s: checks=%d FAILS=%d\n", fw_tr("自检", "self-test"), checks, fails);
+    return fails == 0 ? 0 : 1;
+}
+
+/* --------------------------------------------------------------------- help */
+static void print_help(void) {
+    printf("%s%s ea-FRDT %s%s\n", "\033[1m", "\033[36m", FW_VERSION, "\033[0m");
+    printf("%s\n", fw_tr("17 种浮点格式极限遍历器 · C23 纯整数实现（GCC/Clang）",
+                         "17-format extreme walker · C23 pure integer (GCC/Clang)"));
+    printf("\n%s\n", fw_tr("用法", "usage"));
+    printf("  float_inf_walk <delay_ms> [-m 格式] [选项]\n");
+    printf("  float_inf_walk --self-test | --pairwise A,B | --probe boundaries | -h\n");
+
+    printf("\n%s\n", fw_tr("格式 (-m/--mode)", "formats (-m/--mode)"));
+    printf("  fp4 fp6 fp8[e4m3] fp8-e5m2 f16 bf16 tf32 f32 f64 x87 fp128\n");
+    printf("  dec32 dec64 dec128 dpd32 dpd64 dpd128   ·   all (并发全部)\n");
+
+    printf("\n%s\n", fw_tr("选项", "options"));
+    printf("  -a/--start <V|min-normal|max-finite>   -k/--factor <F>   -g/--step x1.02|mululp|addulp|subulp\n");
+    printf("  -f/--fmt eng|sci|full   -d/--digits N   --showbits hex|bin|off   -r/--refresh MS\n");
+    printf("  -t/--timeout S   --max-seconds S   -l/--loop N   --steps N   --sample-window MS\n");
+    printf("  -j/--jobs 1,3   --only f32,dec32   -q/--quiet   --json   -y/--yes\n");
+    printf("%s\n", fw_tr("  （-j 按格式指定 worker 数，缺省 1，上限为逻辑核数；结果按格式汇总）",
+                         "  (-j sets workers per format, default 1, capped at logical cores; rows aggregate)"));
+    printf("  --compare <baseline.json>   --pairwise <A,B>   --probe boundaries\n");
+    printf("  --pin <core>   --boost   --preset iron\n");
+    printf("  --dump <file>   --dump-endian little|big   --dump-packed   --dump-raw   --dump-events <jsonl>\n");
+    printf("  -lang zh|en   -h/--help   --self-test\n");
+
+    printf("\n%s\n", fw_tr("示例", "examples"));
+    printf("  float_inf_walk 0 -m f32\n");
+    printf("  float_inf_walk 0 -m all --only f32,dec32 -j 1,3 -q\n");
+    printf("  float_inf_walk 0 -m f32 --json\n");
+    printf("  float_inf_walk 0 -m f64 --dump walk.bin\n");
+    printf("  float_inf_walk --self-test\n");
+}
+
+/* ----------------------------------------------------------------- pairwise */
+static int run_pairwise(void) {
+    char a[32], b[32];
+    const char *csv = g_opt.pairwise_csv;
+    const char *comma = strchr(csv, ',');
+    if (!comma) return 2;
+    size_t n = (size_t)(comma - csv);
+    if (n >= sizeof(a)) return 2;
+    memcpy(a, csv, n);
+    a[n] = '\0';
+    snprintf(b, sizeof(b), "%s", comma + 1);
+    fw_trim_ws(a);
+    fw_trim_ws(b);
+    const fw_fmt *fa = fw_fmt_by_token(a);
+    const fw_fmt *fb = fw_fmt_by_token(b);
+    if (!fa || !fb) {
+        cui_error(fw_tr("错误：--pairwise 含未知格式", "error: pairwise has an unknown format"));
+        return 2;
+    }
+    int allowed = 0;
+    int ia = fa->id, ib = fb->id;
+    if ((ia == 8 && ib == 9) || (ia == 9 && ib == 8)) allowed = 1;
+    if ((ia == 11 && ib == 12) || (ia == 12 && ib == 11)) allowed = 1;
+    if ((ia == 6 && ib == 7) || (ia == 7 && ib == 6)) allowed = 1;
+    if (!allowed) {
+        cui_error(fw_tr("错误：--pairwise 白名单仅 dec32,dpd32 / dec64,dpd64 / f32,tf32",
+                        "error: pairwise whitelist is dec32,dpd32 / dec64,dpd64 / f32,tf32"));
+        return 2;
+    }
+    if (g_opt.loop_count != 1 || g_opt.only_csv || g_opt.jobs_spec || !fw_u128_is_zero(&g_fixed_steps) ||
+        g_dump_file || g_pin_core >= 0 || g_boost_enabled || g_events_file) {
+        cui_error(fw_tr("错误：--pairwise 与 all/--loop/--only/-j/--steps/--dump/--pin/--boost/--dump-events 互斥",
+                        "error: pairwise conflicts with all/loop/only/jobs/steps/dump/pin/boost/events"));
+        return 2;
+    }
+    fw_result ra, rb;
+    for (int i = 0; i < 2; ++i) {
+        const fw_fmt *f = i == 0 ? fa : fb;
+        fw_val s = fw_val_from_double(f, 1.0, FW_START_DEFAULT, NULL);
+        fw_val fc = fw_val_factor(f, 1.02, FW_STEP_X102);
+        fw_walk_format(f, &s, &fc, FW_STEP_X102, 0.0, 0, FW_BITS_OFF, FW_DISP_ENG, 6,
+                       i == 0 ? &ra : &rb, false);
+    }
+    int match = fw_u128_cmp(&ra.steps, &rb.steps) == 0 && ra.reason == rb.reason;
+    if (g_json) {
+        char s1[40], s2[40];
+        fw_u128_to_dec(&ra.steps, s1, sizeof(s1));
+        fw_u128_to_dec(&rb.steps, s2, sizeof(s2));
+        printf("{\"tool\":\"ea-FRDT\",\"mode\":\"pairwise\",\"match\":%s,\"pair\":[\"%s\",\"%s\"],"
+               "\"engines\":[{\"format\":\"%s\",\"steps\":%s,\"reason\":\"%s\",\"elapsed_ms\":%.3f},"
+               "{\"format\":\"%s\",\"steps\":%s,\"reason\":\"%s\",\"elapsed_ms\":%.3f}]}\n",
+               match ? "true" : "false", a, b,
+               a, s1, fw_reason_token(ra.reason), ra.elapsed_ms,
+               b, s2, fw_reason_token(rb.reason), rb.elapsed_ms);
+        return 0;
+    }
+    cui_section("pairwise");
+    cui_table_header();
+    cui_table_row(a, &ra.steps, ra.elapsed_ms, fw_reason_name(ra.reason), ra.cur_value);
+    cui_table_row(b, &rb.steps, rb.elapsed_ms, fw_reason_name(rb.reason), rb.cur_value);
+    cui_note(match ? fw_tr("结论：MATCH（步数与退出原因一致）", "verdict: MATCH")
+                   : fw_tr("结论：DIFF（步数或退出原因不同）", "verdict: DIFF"));
+    return 0;
+}
+
+/* -------------------------------------------------------------------- probe */
+static int run_probe(void) {
+    if (strcmp(g_opt.probe_target, "boundaries") != 0) {
+        cui_error(fw_tr("错误：--probe 仅支持 boundaries", "error: probe supports only boundaries"));
+        return 2;
+    }
+    if (g_opt.loop_count != 1 || g_opt.only_csv || g_opt.jobs_spec || g_dump_file ||
+        g_pin_core >= 0 || g_boost_enabled || g_events_file || g_sample_window_ms > 0 ||
+        !fw_u128_is_zero(&g_fixed_steps)) {
+        cui_error(fw_tr("错误：--probe boundaries 为独立模式，与 all/loop/only/jobs/steps/dump/pin/boost/events/sample-window 互斥",
+                        "error: probe boundaries is standalone"));
+        return 2;
+    }
+    static const char *ftoks[] = {"fp4", "fp6", "fp8", "fp8-e5m2", "f16", "bf16", "tf32", "f32"};
+    static const char *btags[] = {"default", "min-normal", "max-finite", "subnormal"};
+    static const fw_start_kind skinds[] = {FW_START_DEFAULT, FW_START_MIN_NORMAL, FW_START_MAX_FINITE,
+                                           FW_START_SUBNORMAL};
+    const unsigned long long PROBE_STEPS = 32;
+
+    g_fixed_steps = fw_u128_from_u64(PROBE_STEPS);
+    fw_result *cells = (fw_result *)calloc(sizeof(ftoks) / sizeof(ftoks[0]) * 4, sizeof(fw_result));
+    if (!cells) return 1;
+    size_t idx = 0;
+    for (size_t i = 0; i < sizeof(ftoks) / sizeof(ftoks[0]); ++i) {
+        const fw_fmt *f = fw_fmt_by_token(ftoks[i]);
+        for (int b = 0; b < 4; ++b, ++idx) {
+            if (!f) continue;
+            fw_val s = start_of(f, skinds[b], 1.0);
+            fw_val fc = fw_val_factor(f, 1.02, FW_STEP_X102);
+            fw_walk_format(f, &s, &fc, FW_STEP_X102, 0.0, 0, FW_BITS_OFF, FW_DISP_ENG, 6, &cells[idx], false);
+        }
+    }
+    g_fixed_steps = fw_u128_from_u64(0);
+
+    if (g_json) {
+        printf("{\"tool\":\"ea-FRDT\",\"mode\":\"probe\",\"target\":\"boundaries\",\"fixed_steps\":%llu,\"cells\":[",
+               PROBE_STEPS);
+        idx = 0;
+        for (size_t i = 0; i < sizeof(ftoks) / sizeof(ftoks[0]); ++i) {
+            for (int b = 0; b < 4; ++b, ++idx) {
+                char s[40];
+                fw_u128_to_dec(&cells[idx].steps, s, sizeof(s));
+                if (idx) printf(",");
+                printf("{\"format\":\"%s\",\"boundary\":\"%s\",\"steps\":%s,\"reason\":\"%s\",\"elapsed_ms\":%.3f,\"value_ok\":%s}",
+                       ftoks[i], btags[b], s, fw_reason_token(cells[idx].reason), cells[idx].elapsed_ms,
+                       cells[idx].cur_value[0] ? "true" : "false");
+            }
+        }
+        printf("]}\n");
+        free(cells);
+        return 0;
+    }
+    cui_section(fw_tr("probe · boundaries", "probe · boundaries"));
+    printf("%-10s %-12s %8s  %-14s %10s\n", "format", "boundary", "steps", "reason", "elapsed_ms");
+    idx = 0;
+    double total = 0.0;
+    for (size_t i = 0; i < sizeof(ftoks) / sizeof(ftoks[0]); ++i) {
+        for (int b = 0; b < 4; ++b, ++idx) {
+            char s[40];
+            fw_u128_to_dec(&cells[idx].steps, s, sizeof(s));
+            total += cells[idx].elapsed_ms;
+            printf("%-10s %-12s %8s  %-14s %10.2f\n", ftoks[i], btags[b], s,
+                   fw_reason_token(cells[idx].reason), cells[idx].elapsed_ms);
+        }
+    }
+    cui_note(fw_tr("每格固定 32 步，独立模式", "fixed 32 steps per cell, standalone"));
+    printf("total %.2f ms\n", total);
+    free(cells);
+    return 0;
+}
+
+/* ------------------------------------------------------------------- all mode */
+typedef struct {
+    const fw_fmt *f;
+    fw_val start;
+    fw_val fac;
+    fw_step_mode sm;
+    double delay_ms;
+    bool live;
+    int slot; /* index of the format row this worker feeds */
+    fw_result res;
+} worker_arg;
+
+static void worker_main(void *p) {
+    worker_arg *w = (worker_arg *)p;
+    fw_walk_format(w->f, &w->start, &w->fac, w->sm, w->delay_ms, 0, FW_BITS_OFF, FW_DISP_ENG, 6,
+                   &w->res, w->live);
+}
+
+static int parse_jobs(const char *spec, int hw, int *out, int cap) {
+    for (int i = 0; i < cap; ++i) out[i] = 1;
+    if (!spec || !*spec) return 0;
+    int n = 0;
+    const char *p = spec;
+    while (*p && n < cap) {
+        char *end = NULL;
+        long v = strtol(p, &end, 10);
+        if (end == p) break;
+        out[n++] = v > 0 ? (int)v : 1;
+        if (*end == ',') p = end + 1;
+        else break;
+    }
+    for (int i = 0; i < cap; ++i)
+        if (out[i] > hw && hw > 0) out[i] = hw;
+    return n;
+}
+
+/* default chain: skips DPD32/64/128 and Dec128 */
+static int default_chain(int *ids) {
+    static const int chain[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13, 14};
+    int n = (int)(sizeof(chain) / sizeof(chain[0]));
+    for (int i = 0; i < n; ++i) ids[i] = chain[i];
+    return n;
+}
+
+static int build_only_chain(const char *csv, int *ids, int cap) {
+    int n = 0;
+    const char *p = csv;
+    while (*p && n < cap) {
+        const char *c = strchr(p, ',');
+        size_t len = c ? (size_t)(c - p) : strlen(p);
+        char tok[32];
+        if (len >= sizeof(tok)) len = sizeof(tok) - 1;
+        memcpy(tok, p, len);
+        tok[len] = '\0';
+        fw_trim_ws(tok);
+        for (char *q = tok; *q; ++q) *q = (char)tolower((unsigned char)*q);
+        const fw_fmt *f = fw_fmt_by_token(tok);
+        if (f) ids[n++] = f->id;
+        else {
+            char msg[128];
+            snprintf(msg, sizeof(msg), fw_tr("错误：--only 含未知格式 '%s'", "error: only has unknown format '%s'"), tok);
+            cui_error(msg);
+            return -1;
+        }
+        if (!c) break;
+        p = c + 1;
+    }
+    return n;
+}
+
+static int run_all(void) {
+    int ids[32];
+    int n;
+    if (g_opt.only_csv && *g_opt.only_csv) {
+        n = build_only_chain(g_opt.only_csv, ids, 32);
+        if (n < 0) return 2;
+    } else {
+        n = default_chain(ids);
+    }
+    int jobs[32];
+    int njobs = parse_jobs(g_opt.jobs_spec, fw_logical_cores(), jobs, n > 0 ? n : 1);
+    if (njobs == 0) {
+        for (int i = 0; i < n; ++i) jobs[i] = 1;
+    }
+
+    /* width-broadcast warning gate */
+    int want_dpd = 0, want_dec128 = 0;
+    for (int i = 0; i < n; ++i) {
+        const fw_fmt *f = fw_fmt_by_id(ids[i]);
+        if (!f) continue;
+        if (f->kind == FK_DPD) want_dpd = 1;
+        if (f->id == 15) want_dec128 = 1;
+    }
+    /* critical width-broadcast notes: always on stderr, never on stdout, and not
+       silenced by --quiet (stdout stays machine-readable, the note stays visible) */
+    if (want_dpd)
+        cui_warn(fw_tr("DPD 为纯软件十进制数组运算，性能可能下降 20-30 倍",
+                       "DPD is software decimal-array arithmetic, 20-30x slower"));
+    if (want_dec128)
+        cui_warn(fw_tr("dec128 每步 u256 大整数乘法，比 DPD128 慢 2-3 倍",
+                       "dec128 uses u256 multiply per step, 2-3x slower than DPD128"));
+    /* interactive confirmation gate: only on a terminal, never in scripts */
+    if (!g_opt.quiet && !g_assume_yes && fw_stdin_is_tty()) {
+        int level = 0;
+        if (want_dpd || want_dec128)
+            level = 2;
+        else if (g_opt.factor > 0.0 && g_opt.factor < 1e-10)
+            level = 1;
+        if (level) {
+            cui_warn(level == 2
+                         ? fw_tr("链含 DPD 或 Dec128：纯软件十进制运算，可能长时间占满 CPU",
+                                 "chain contains DPD or Dec128: software decimal, long CPU load")
+                         : fw_tr("倍率小于 1e-10：所需步数可能极大",
+                                 "factor below 1e-10: the step count may be enormous"));
+            printf("%s\n", fw_tr("10 秒内按 y 继续，其他键或超时取消",
+                                 "press y within 10 s to continue; other keys or timeout cancel"));
+            int ok = 0;
+            double deadline = fw_now_ms() + 10000.0;
+            while (fw_now_ms() < deadline) {
+                if (fw_kbhit()) {
+                    int ch = fw_getch();
+                    ok = (ch == 'y' || ch == 'Y');
+                    break;
+                }
+                fw_sleep_ms(20);
+            }
+            if (!ok) {
+                printf("%s\n", fw_tr("已取消", "cancelled"));
+                return 1;
+            }
+        }
+    }
+    if (g_dump_file) {
+        g_dump_records_enabled = false;
+        if (g_dump_raw) {
+            fclose(g_dump_file);
+            g_dump_file = NULL;
+            remove(g_dump_path);
+            cui_note(fw_tr("提示：-m all 不支持 --dump-raw 裸流，已放弃该文件",
+                           "note: -m all does not support raw dump; file discarded"));
+        } else {
+            cui_note(fw_tr("提示：-m all 仅写出空头部（记录宽度交织）",
+                           "note: -m all writes an empty header only"));
+        }
+    }
+
+    int per[32];
+    int nthreads = 0;
+    for (int i = 0; i < n; ++i) {
+        per[i] = (njobs > 0 && jobs[i] > 0) ? jobs[i] : 1;
+        nthreads += per[i];
+    }
+
+    worker_arg *args = (worker_arg *)calloc((size_t)nthreads, sizeof(worker_arg));
+    fw_thread **threads = (fw_thread **)calloc((size_t)nthreads, sizeof(fw_thread *));
+    fw_result *agg = (fw_result *)calloc((size_t)n, sizeof(fw_result));
+    if (!args || !threads || !agg) {
+        free(args);
+        free(threads);
+        free(agg);
+        return 1;
+    }
+
+    /* ALL mode has no single owner of the progress register: every worker keeps its
+       own result block, so the process-global mirror is switched off for the run. */
+    g_progress_mirror = false;
+
+    /* -l N repeats the whole chain N times; an endless chain has no stop button in
+       this mode (there is no monitor loop), so -1 is rejected instead of hanging. */
+    if (g_opt.loop_count < 0) {
+        cui_error(fw_tr("错误：-m all 不支持 -l -1 无限循环，请改用 -l N 或单格式模式",
+                        "error: -m all does not support -l -1; use -l N or single-format mode"));
+        free(args);
+        free(threads);
+        free(agg);
+        return 2;
+    }
+    int passes = g_opt.loop_count > 1 ? g_opt.loop_count : 1;
+
+    int bestk[32];
+    for (int i = 0; i < n; ++i) {
+        bestk[i] = -1;
+        const fw_fmt *f = fw_fmt_by_id(ids[i]);
+        if (f) snprintf(agg[i].name, sizeof(agg[i].name), "%s", f->name);
+    }
+
+    double t0 = fw_now_ms();
+    for (int pass = 0; pass < passes; ++pass) {
+        int t = 0;
+        for (int i = 0; i < n; ++i) {
+            const fw_fmt *f = fw_fmt_by_id(ids[i]);
+            if (!f) continue;
+            fw_val start = fw_val_from_double(f, isfinite(g_opt.start_val) ? g_opt.start_val : 1.0,
+                                              g_opt.start_kind, NULL);
+            fw_val fac = fw_val_factor(f, g_opt.factor, g_opt.step_mode);
+            for (int k = 0; k < per[i]; ++k) {
+                args[t].f = f;
+                args[t].start = start;
+                args[t].fac = fac;
+                args[t].sm = g_opt.step_mode;
+                args[t].delay_ms = g_opt.delay_ms;
+                args[t].live = false;
+                args[t].slot = i;
+                threads[t] = fw_thread_start(worker_main, &args[t]);
+                ++t;
+            }
+        }
+        for (int k = 0; k < t; ++k) {
+            if (threads[k]) fw_thread_join(threads[k]);
+            threads[k] = NULL;
+        }
+        for (int k = 0; k < t; ++k) {
+            int s = args[k].slot;
+            fw_u128_add(&agg[s].steps, &args[k].res.steps);
+            if (args[k].res.elapsed_ms > agg[s].elapsed_ms) agg[s].elapsed_ms = args[k].res.elapsed_ms;
+            if (bestk[s] < 0 || fw_u128_cmp(&args[k].res.steps, &args[bestk[s]].res.steps) > 0)
+                bestk[s] = k;
+        }
+    }
+    double wall = fw_now_ms() - t0;
+
+    for (int i = 0; i < n; ++i) {
+        if (bestk[i] < 0) continue;
+        agg[i].reason = args[bestk[i]].res.reason;
+        snprintf(agg[i].cur_value, sizeof(agg[i].cur_value), "%s", args[bestk[i]].res.cur_value);
+    }
+
+    if (g_json) {
+        fw_sb sb;
+        sb_init(&sb);
+        char buf[512];
+        sb_put(&sb, "{\"tool\":\"ea-FRDT\",\"version\":\"" FW_VERSION "\",\"mode\":\"all\",");
+        snprintf(buf, sizeof(buf), "\"wall_ms\":%.3f,", wall);
+        sb_put(&sb, buf);
+        json_system(&sb);
+        fw_u128 total;
+        fw_u128_zero(&total);
+        for (int i = 0; i < n; ++i) fw_u128_add(&total, &agg[i].steps);
+        char stot[40];
+        fw_u128_to_dec(&total, stot, sizeof(stot));
+        double rtot = strtod(stot, NULL);
+        snprintf(buf, sizeof(buf), ",\"total_steps\":%s,\"overall_rate\":%.3f,\"formats\":[",
+                 stot, wall > 0.0 ? rtot / (wall / 1000.0) : 0.0);
+        sb_put(&sb, buf);
+        for (int i = 0; i < n; ++i) {
+            char s[40];
+            fw_u128_to_dec(&agg[i].steps, s, sizeof(s));
+            snprintf(buf, sizeof(buf),
+                     "%s{\"format\":\"%s\",\"steps\":%s,\"reason\":\"%s\",\"elapsed_ms\":%.3f}",
+                     i ? "," : "", agg[i].name, s, fw_reason_token(agg[i].reason),
+                     agg[i].elapsed_ms);
+            sb_put(&sb, buf);
+        }
+        sb_put(&sb, "],\"workers\":[");
+        for (int i = 0; i < n; ++i) {
+            snprintf(buf, sizeof(buf), "%s%d", i ? "," : "", per[i]);
+            sb_put(&sb, buf);
+        }
+        sb_put(&sb, "]}\n");
+        fputs(sb_str(&sb), stdout);
+        sb_free(&sb);
+    } else {
+        if (!g_opt.quiet) {
+            cui_section(fw_tr("-m all 并发遍历", "-m all concurrent walk"));
+            cui_table_header();
+            for (int i = 0; i < n; ++i)
+                cui_table_row(agg[i].name, &agg[i].steps, agg[i].elapsed_ms,
+                              fw_reason_name(agg[i].reason), agg[i].cur_value);
+            printf("\nwall %.3f ms\n", wall);
+        }
+    }
+    free(threads);
+    free(args);
+    free(agg);
+    return 0;
+}
+
+/* -------------------------------------------------------------------- parse */
+static int parse_options(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+            print_help();
+            exit(0);
+        }
+        if (!strcmp(a, "--self-test")) {
+            int rc = run_self_test();
+            exit(rc);
+        }
+        if (!strcmp(a, "-s") || !strcmp(a, "--subnormal")) {
+            if (g_opt.start_kind != FW_START_DEFAULT) {
+                cui_error(fw_tr("错误：特殊起点互斥", "error: special starts are mutually exclusive"));
+                return 2;
+            }
+            g_opt.start_kind = FW_START_SUBNORMAL;
+            continue;
+        }
+        if (!strcmp(a, "--start") || !strcmp(a, "-a")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--start 需要一个值", "error: --start requires a value"));
+                return 2;
+            }
+            const char *sv = argv[++i];
+            if (!strcmp(sv, "min-normal") || !strcmp(sv, "minnormal") || !strcmp(sv, "min")) {
+                g_opt.start_kind = FW_START_MIN_NORMAL;
+            } else if (!strcmp(sv, "max-finite") || !strcmp(sv, "maxfinite") || !strcmp(sv, "max")) {
+                g_opt.start_kind = FW_START_MAX_FINITE;
+            } else {
+                double v = 0.0;
+                if (!fw_parse_number(sv, &v) || isnan(v) || isinf(v)) {
+                    cui_error(fw_tr("错误：起点必须是有限数值", "error: start must be a finite number"));
+                    return 2;
+                }
+                g_opt.start_val = v;
+            }
+            continue;
+        }
+        if (!strcmp(a, "--factor") || !strcmp(a, "-k")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--factor 需要一个值", "error: --factor requires a value"));
+                return 2;
+            }
+            double v = 0.0;
+            if (!fw_parse_number(argv[++i], &v) || v == 0.0 || v < 0.0 || isnan(v) || isinf(v)) {
+                cui_error(fw_tr("错误：倍率必须是有限正数", "error: factor must be finite positive"));
+                return 2;
+            }
+            g_opt.factor = v;
+            continue;
+        }
+        if (!strcmp(a, "--fmt") || !strcmp(a, "-f")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--fmt 需要 eng/sci/full", "error: --fmt needs eng/sci/full"));
+                return 2;
+            }
+            const char *v = argv[++i];
+            if (!strcmp(v, "eng")) g_opt.disp_fmt = FW_DISP_ENG;
+            else if (!strcmp(v, "sci")) g_opt.disp_fmt = FW_DISP_SCI;
+            else if (!strcmp(v, "full")) g_opt.disp_fmt = FW_DISP_FULL;
+            else {
+                cui_error(fw_tr("错误：未知显示格式", "error: unknown display format"));
+                return 2;
+            }
+            continue;
+        }
+        if (!strcmp(a, "--digits") || !strcmp(a, "-d")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v) || (v != -1 && (v < 0 || v > 100))) {
+                cui_error(fw_tr("错误：--digits 应为 -1 或 0~100", "error: --digits must be -1 or 0..100"));
+                return 2;
+            }
+            g_opt.digits = (int)v;
+            continue;
+        }
+        if (!strcmp(a, "--showbits") || !strcmp(a, "--bits")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--showbits 需要 hex/bin/off", "error: --showbits needs hex/bin/off"));
+                return 2;
+            }
+            const char *v = argv[++i];
+            if (!strcmp(v, "hex")) g_opt.show_bits = FW_BITS_HEX;
+            else if (!strcmp(v, "bin")) g_opt.show_bits = FW_BITS_BIN;
+            else if (!strcmp(v, "off") || !strcmp(v, "none")) g_opt.show_bits = FW_BITS_OFF;
+            else {
+                cui_error(fw_tr("错误：未知 --showbits", "error: unknown --showbits"));
+                return 2;
+            }
+            continue;
+        }
+        if (!strcmp(a, "--jobs") || !strcmp(a, "-j")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--jobs 需要一个值", "error: --jobs requires a value"));
+                return 2;
+            }
+            g_opt.jobs_spec = argv[++i];
+            continue;
+        }
+        if (!strcmp(a, "--only") || !strcmp(a, "--modes")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--only 需要一个值", "error: --only requires a value"));
+                return 2;
+            }
+            g_opt.only_csv = argv[++i];
+            continue;
+        }
+        if (!strcmp(a, "--refresh") || !strcmp(a, "-r")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
+                cui_error(fw_tr("错误：--refresh 应为整数毫秒", "error: --refresh must be integer ms"));
+                return 2;
+            }
+            g_opt.refresh_ms = v < 0 ? 0 : v;
+            g_opt.refresh_explicit = true;
+            continue;
+        }
+        if (!strcmp(a, "--timeout") || !strcmp(a, "-t")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
+                cui_error(fw_tr("错误：--timeout 应为整数秒", "error: --timeout must be integer seconds"));
+                return 2;
+            }
+            g_timeout_sec = (int)(v < 0 ? 0 : v);
+            continue;
+        }
+        if (!strcmp(a, "--loop") || !strcmp(a, "-l")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
+                cui_error(fw_tr("错误：--loop 应为整数", "error: --loop must be an integer"));
+                return 2;
+            }
+            if (v == 0) v = 1;
+            if (v < -1 || v > 1000000) {
+                cui_error(fw_tr("错误：--loop 取值范围 -1 或 1..1000000", "error: --loop out of range"));
+                return 2;
+            }
+            g_opt.loop_count = (int)v;
+            continue;
+        }
+        if (!strcmp(a, "--step") || !strcmp(a, "-g")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--step 需要一个值", "error: --step requires a value"));
+                return 2;
+            }
+            const char *v = argv[++i];
+            if (!strcmp(v, "x1.02") || !strcmp(v, "x102")) g_opt.step_mode = FW_STEP_X102;
+            else if (!strcmp(v, "mululp")) g_opt.step_mode = FW_STEP_MUL_ULP;
+            else if (!strcmp(v, "addulp")) g_opt.step_mode = FW_STEP_ADD_ULP;
+            else if (!strcmp(v, "subulp")) g_opt.step_mode = FW_STEP_SUB_ULP;
+            else {
+                cui_error(fw_tr("错误：未知步进模式", "error: unknown step mode"));
+                return 2;
+            }
+            continue;
+        }
+        if (!strcmp(a, "-y") || !strcmp(a, "--yes")) {
+            g_assume_yes = true;
+            continue;
+        }
+        if (!strcmp(a, "--compare")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--compare 需要基线 JSON", "error: --compare requires a baseline JSON"));
+                return 2;
+            }
+            snprintf(g_compare_path, sizeof(g_compare_path), "%s", argv[++i]);
+            continue;
+        }
+        if (!strcmp(a, "--pairwise") || !strcmp(a, "--crosscheck")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--pairwise 需要 A,B", "error: --pairwise requires A,B"));
+                return 2;
+            }
+            g_opt.pairwise_csv = argv[++i];
+            continue;
+        }
+        if (!strcmp(a, "--probe")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--probe 需要目标（boundaries）", "error: --probe requires a target"));
+                return 2;
+            }
+            g_opt.probe_target = argv[++i];
+            continue;
+        }
+        if (!strcmp(a, "--steps")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v) || v < 0 || v > 1000000000LL) {
+                cui_error(fw_tr("错误：--steps 应为 0..1000000000", "error: --steps must be 0..1000000000"));
+                return 2;
+            }
+            g_fixed_steps = fw_u128_from_u64((uint64_t)v);
+            continue;
+        }
+        if (!strcmp(a, "--pin")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
+                cui_error(fw_tr("错误：--pin 应为整数核编号", "error: --pin must be an integer core id"));
+                return 2;
+            }
+            g_pin_core = (int)v;
+            continue;
+        }
+        if (!strcmp(a, "--boost")) {
+            g_boost_enabled = true;
+            continue;
+        }
+        if (!strcmp(a, "--max-seconds")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
+                cui_error(fw_tr("错误：--max-seconds 应为整数秒", "error: --max-seconds must be integer seconds"));
+                return 2;
+            }
+            g_max_seconds = (int)(v < 0 ? 0 : v);
+            continue;
+        }
+        if (!strcmp(a, "--sample-window")) {
+            long long v = 0;
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
+                cui_error(fw_tr("错误：--sample-window 应为整数毫秒", "error: --sample-window must be integer ms"));
+                return 2;
+            }
+            g_sample_window_ms = v < 0 ? 0 : v;
+            continue;
+        }
+        if (!strcmp(a, "--preset") || !strcmp(a, "--iron")) {
+            if (!strcmp(a, "--preset")) {
+                if (i + 1 >= argc) {
+                    cui_error(fw_tr("错误：--preset 需要预设名（iron）", "error: --preset requires a name (iron)"));
+                    return 2;
+                }
+                const char *v = argv[++i];
+                if (strcmp(v, "iron") != 0) {
+                    cui_error(fw_tr("错误：未知预设（当前仅 iron）", "error: unknown preset (only iron)"));
+                    return 2;
+                }
+            }
+            g_iron_preset = true;
+            g_boost_enabled = true;
+            continue;
+        }
+        if (!strcmp(a, "--dump-events")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--dump-events 需要 JSONL 路径", "error: --dump-events requires a path"));
+                return 2;
+            }
+            g_events_file = fopen(argv[++i], "w");
+            if (!g_events_file) {
+                cui_error(fw_tr("错误：无法打开事件轨迹文件", "error: cannot open event trace file"));
+                return 2;
+            }
+            g_opt.quiet = true;
+            continue;
+        }
+        if (!strcmp(a, "-q") || !strcmp(a, "--quiet")) {
+            g_opt.quiet = true;
+            continue;
+        }
+        if (!strcmp(a, "--json")) {
+            g_json = true;
+            g_opt.quiet = true;
+            continue;
+        }
+        if (!strcmp(a, "--dump")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--dump 需要文件路径", "error: --dump requires a file path"));
+                return 2;
+            }
+            g_dump_path = argv[++i];
+            g_dump_file = fopen(g_dump_path, "wb+");
+            if (!g_dump_file) {
+                cui_error(fw_tr("错误：无法打开 dump 文件", "error: cannot open dump file"));
+                return 2;
+            }
+            g_dump_records_enabled = true;
+            g_opt.quiet = true;
+            continue;
+        }
+        if (!strcmp(a, "--dump-endian")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--dump-endian 需要 little/big", "error: --dump-endian needs little/big"));
+                return 2;
+            }
+            const char *v = argv[++i];
+            if (!strcmp(v, "little") || !strcmp(v, "le") || !strcmp(v, "cpu")) g_dump_endian = 0;
+            else if (!strcmp(v, "big") || !strcmp(v, "be")) g_dump_endian = 1;
+            else {
+                cui_error(fw_tr("错误：--dump-endian 仅支持 little/big", "error: --dump-endian only little/big"));
+                return 2;
+            }
+            continue;
+        }
+        if (!strcmp(a, "--dump-packed")) {
+            g_dump_packed = 1;
+            continue;
+        }
+        if (!strcmp(a, "--dump-raw") || !strcmp(a, "--dump-no-header")) {
+            g_dump_raw = true;
+            continue;
+        }
+        if (!strcmp(a, "-lang") || !strcmp(a, "--lang") || !strcmp(a, "--language")) {
+            if (i + 1 >= argc) {
+                cui_error("usage: -lang zh|en");
+                return 2;
+            }
+            const char *v = argv[++i];
+            g_lang = (strcmp(v, "en") == 0 || strcmp(v, "EN") == 0) ? FW_LANG_EN : FW_LANG_ZH;
+            continue;
+        }
+        if (!strcmp(a, "-m") || !strcmp(a, "--mode")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：-m/--mode 需要模式值", "error: -m/--mode requires a mode value"));
+                return 2;
+            }
+            g_opt.mode = argv[++i];
+            snprintf(g_fmt_name, sizeof(g_fmt_name), "%s", g_opt.mode);
+            continue;
+        }
+        {
+            double v = 0.0;
+            if (!fw_parse_number(a, &v)) {
+                char msg[128];
+                snprintf(msg, sizeof(msg), fw_tr("错误：无法解析参数 '%s'", "error: cannot parse argument '%s'"), a);
+                cui_error(msg);
+                return 2;
+            }
+            g_opt.delay_ms = v;
+            g_opt.has_delay = true;
+        }
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------- main */
+static void on_sigint(int sig) {
+    (void)sig;
+    fw_teardown_on_exit();
+    _Exit(130);
+}
+
+int main(int argc, char **argv) {
+    fw_console_init();
+    fw_set_high_res_timer();
+    signal(SIGINT, on_sigint);
+
+    int rc = parse_options(argc, argv);
+    if (rc != 0) {
+        fw_teardown_on_exit();
+        return rc;
+    }
+
+    if (g_opt.pairwise_csv) {
+        int r = run_pairwise();
+        fw_teardown_on_exit();
+        return r;
+    }
+    if (g_opt.probe_target) {
+        int r = run_probe();
+        fw_teardown_on_exit();
+        return r;
+    }
+
+    if (!g_opt.has_delay) {
+        if (strcmp(g_opt.mode, "all") == 0) {
+            g_opt.delay_ms = 10;
+        } else {
+            g_json = false;
+            if (g_dump_file) {
+                fclose(g_dump_file);
+                g_dump_file = NULL;
+                remove(g_dump_path);
+            }
+            cui_error(fw_tr("错误：缺少位置参数 delay_ms（0 = 不限速；完整用法见 -h）",
+                            "error: missing positional delay_ms (0 = unlimited; see -h)"));
+            fw_teardown_on_exit();
+            return 2;
+        }
+    }
+    if (g_opt.delay_ms < 0) g_opt.delay_ms = 0;
+    if (g_opt.start_kind != FW_START_DEFAULT && isfinite(g_opt.start_val)) {
+        cui_error(fw_tr("错误：特殊起点与数值起点互斥", "error: special start and numeric start are mutually exclusive"));
+        fw_teardown_on_exit();
+        return 2;
+    }
+    if (strcmp(g_opt.mode, "all") != 0 && g_opt.loop_count != 1) {
+        g_json = false;
+        cui_error(fw_tr("错误：--loop/-l 仅在 -m all 有效", "error: --loop applies only to -m all"));
+        fw_teardown_on_exit();
+        return 2;
+    }
+    if (strcmp(g_opt.mode, "all") != 0 && (g_opt.only_csv || g_opt.jobs_spec)) {
+        g_json = false;
+        cui_error(fw_tr("错误：--only/--jobs 仅在 -m all 有效", "error: --only/--jobs apply only to -m all"));
+        fw_teardown_on_exit();
+        return 2;
+    }
+    if (strcmp(g_opt.mode, "all") == 0 && (g_pin_core >= 0 || g_boost_enabled || g_iron_preset || g_events_file)) {
+        g_json = false;
+        if (g_events_file) {
+            fclose(g_events_file);
+            g_events_file = NULL;
+        }
+        cui_error(fw_tr("错误：--pin/--boost/--preset iron/--dump-events 仅在单格式有效",
+                        "error: --pin/--boost/--preset iron/--dump-events are single-format only"));
+        fw_teardown_on_exit();
+        return 2;
+    }
+    if (g_iron_preset && g_max_seconds <= 0) g_max_seconds = 60;
+    if (g_pin_core >= 0 && g_pin_core >= fw_logical_cores()) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), fw_tr("错误：--pin 核号越界（逻辑核=%d）", "error: --pin out of range (logical=%d)"),
+                 fw_logical_cores());
+        cui_error(msg);
+        fw_teardown_on_exit();
+        return 2;
+    }
+
+    g_json_factor = g_opt.factor;
+    g_dump_factor = g_opt.factor;
+    snprintf(g_compare_key, sizeof(g_compare_key), "%s", g_opt.mode);
+    g_json_start = isfinite(g_opt.start_val) ? g_opt.start_val : 1.0;
+    g_json_step_mode = (int)g_opt.step_mode;
+    g_json_digits = g_opt.digits;
+    g_json_delay_ms = g_opt.delay_ms;
+    g_json_loop = strcmp(g_opt.mode, "all") == 0 ? g_opt.loop_count : 1;
+    g_dump_step_mode = (int)g_opt.step_mode;
+    g_dump_start_kind = (int)g_opt.start_kind;
+    g_dump_start_value = g_json_start;
+
+    if (strcmp(g_opt.mode, "all") == 0) {
+        if (!g_opt.refresh_explicit) g_opt.refresh_ms = 1000;
+        int r = run_all();
+        if (g_dump_file) fw_dump_finish();
+        if (g_events_file) {
+            fclose(g_events_file);
+            g_events_file = NULL;
+        }
+        fw_teardown_on_exit();
+        return r;
+    }
+
+    const fw_fmt *f = fw_fmt_by_token(g_opt.mode);
+    if (!f) {
+        g_json = false;
+        if (g_dump_file) {
+            fclose(g_dump_file);
+            g_dump_file = NULL;
+            remove(g_dump_path);
+        }
+        char msg[160];
+        snprintf(msg, sizeof(msg), fw_tr("错误：未知模式 '%s'（见 -h）", "error: unknown mode '%s' (see -h)"),
+                 g_opt.mode);
+        cui_error(msg);
+        fw_teardown_on_exit();
+        return 2;
+    }
+
+    if (g_iron_preset) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), fw_tr("[iron] 提级开启；墙钟安全上限 %d s；未自动绑核；请确保散热。",
+                                         "[iron] priority boost on; wall-clock cap %d s; not auto-pinned; ensure cooling."),
+                 g_max_seconds);
+        /* stderr: stdout is reserved for --json / machine-readable output */
+        fprintf(stderr, "%s\n", msg);
+    }
+
+    if (g_pin_core >= 0) fw_set_thread_affinity(g_pin_core);
+    if (g_boost_enabled) fw_boost_thread_priority();
+
+    fw_dump_begin(f, (int)g_opt.step_mode, (int)g_opt.start_kind, g_json_start, g_opt.factor,
+                  g_timeout_sec, g_json_loop, g_opt.delay_ms);
+
+    fw_val start = start_of(f, g_opt.start_kind, g_json_start);
+    fw_val fac = fw_val_factor(f, g_opt.factor, g_opt.step_mode);
+
+    fw_rate_clear();
+    g_single_summary = true;
+    bool live = !(g_opt.quiet || g_json || g_dump_file || g_events_file);
+
+    if (live) cui_banner();
+    fw_result r;
+    fw_walk_format(f, &start, &fac, g_opt.step_mode, g_opt.delay_ms, g_opt.refresh_ms,
+                   g_opt.show_bits, g_opt.disp_fmt, g_opt.digits, &r, live);
+    g_result = r;
+    fw_rate_finish();
+    if (!g_json) {
+        char ssteps[48];
+        char smsg[192];
+        fw_u128_to_dec(&r.steps, ssteps, sizeof(ssteps));
+        snprintf(smsg, sizeof(smsg),
+                 fw_tr("总计 %s 步 · %s · 墙钟 %.3f ms", "TOTAL %s steps · %s · wall %.3f ms"),
+                 ssteps, fw_reason_name(r.reason), r.elapsed_ms);
+        cui_note(smsg);
+        if (g_sample_window_ms > 0)
+            printf("rate min/avg/p95/max = %.1f / %.1f / %.1f / %.1f steps/s\n", g_rate_min, g_rate_avg,
+                   g_rate_p95, g_rate_max);
+    }
+
+    emit_single_json();
+    if (g_dump_file) fw_dump_finish();
+    if (g_events_file) {
+        fclose(g_events_file);
+        g_events_file = NULL;
+    }
+    fw_teardown_on_exit();
+    return 0;
+}

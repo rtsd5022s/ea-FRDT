@@ -1,0 +1,337 @@
+# ea-FRDT
+
+[![CI](https://github.com/rtsd5022s/ea-FRDT/actions/workflows/ci.yml/badge.svg)](https://github.com/rtsd5022s/ea-FRDT/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![C23](https://img.shields.io/badge/C-23-blue.svg)](CMakeLists.txt)
+
+> **Platform note:** Prebuilt binary is Windows x86_64 only. CI builds on Linux (GCC + Clang) and Windows (MSYS2 clang64). **Other platforms (macOS, BSD, ARM Linux, RISC-V) have never been tested — if you hit a compile error or runtime bug there, open a PR.**
+>
+> **Compiler:** C23, single language. GCC 13+ or Clang 16+. **MSVC is not supported and is intentionally excluded** — CMake hard-fails on it. The codebase is plain C23 with hand-rolled 128/256-bit integer helpers (`fw_u128`, `fw_u256`); no compiler bignum extension, no C++ compiler, no C++ runtime, no `extern "C"` shims.
+>
+> **Windows:** MSYS2 **clang64** (Clang, lld) and **ucrt64** (GCC) are both CI-gated builds; clang64 yields the smaller static binary.
+
+**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations in pure integer arithmetic, and a multi-threaded stress mode that runs `-j` workers per chain format and burns through the full format chain.
+
+This is not a benchmark that reports GFLOPS. It is a walking tool: it starts from a value, applies a fixed step (multiply by a factor, multiply by `1 + 1 ULP`, add `1 ULP`, or subtract `1 ULP`), and prints the result at every step (or stays silent in quiet mode) until the format can no longer represent the number. The point is to see exactly at which step, with which hex pattern, and after how many operations a given format breaks.
+
+**Build philosophy:** smallest static binary first — the release build weighs in at ~126 KB on Windows (Clang `-Oz` + ThinLTO + `-static` + section GC + symbol strip, zero external DLLs). No GUI, no third-party runtime, no telemetry, no GPU path, and no C++ standard library to drag in.
+
+## Documentation
+
+### English
+
+- [Positioning](docs/POSITIONING_EN.md) — why ea-FRDT is "neither fish nor fowl": the empty niche between burn-in tools, benchmarks, tutorials, compiler tests, and codec libraries
+- [README](docs/README_EN.md) — project overview, command-line flags, exit reasons
+- [Parameter reference](docs/PARAMETERS_EN.md) — every CLI flag, default, valid range, verbatim from source
+- [Implementation](docs/IMPLEMENTATION_EN.md) — full technical overview of all 17 formats, modules, concurrency model, BID/DPD paths
+- [fw_u256 internals](docs/UINT256_EN.md) — hand-rolled big-integer design, schoolbook multiply, div10 short division
+- [Working principles](docs/WORKING_EN.md) — how the runner and state machine work
+- [Single-thread mode](docs/MODE_SINGLE_EN.md) — per-format walk, step modes, start values
+- [Concurrent mode](docs/MODE_ALL_EN.md) — worker pool, per-format workers, summary table
+- [Risks](docs/RISKS_EN.md) — thermal, power, system-stability disclaimers
+- [Testing dishonesty](docs/TESTING_DISHONESTY_EN.md) — why industry benchmarks hide edge cases
+- [ISA boundaries](docs/ISA_BOUNDARIES_EN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm float support
+- [Origin story](docs/ORIGIN_EN.md) — how ea-FRDT grew from a 20-line script to a 17-format stress tool
+- [FAQ](docs/FAQ_EN.md) — common questions and edge cases
+- [Baseline](docs/BASELINE_EN.md) — reference step counts and known-good anchors
+- [Complexity](docs/COMPLEXITY_EN.md) — per-step software cost of all 17 formats, FP32 = 1× baseline
+
+### 中文
+
+- [产品定位：四不像](docs/POSITIONING_CN.md) — 为什么 ea-FRDT 不属于烤机/基准/教学/编译器测试/编解码库任何一类，以及这个缝隙为什么空着
+- [README](docs/README_CN.md) — 项目概述、命令行参数、退出原因
+- [参数完整参考](docs/PARAMETERS_CN.md) — 每个命令行参数、默认值、取值范围，一滴不差对照源码
+- [技术实现](docs/IMPLEMENTATION_CN.md) — 17 种格式、模块、并发模型、BID/DPD 路径完整技术概览
+- [fw_u256 技术原理](docs/UINT256_CN.md) — 自研大整数设计、schoolbook 乘法、div10 短除法
+- [工作原理](docs/WORKING_CN.md) — runner 和状态机如何工作
+- [单线程模式](docs/MODE_SINGLE_CN.md) — 逐格式走路、步进模式、起点
+- [并发模式](docs/MODE_ALL_CN.md) — worker 池、绑核、汇总表
+- [使用风险](docs/RISKS_CN.md) — 散热、功耗、系统稳定性警告
+- [测试行业遮羞布](docs/TESTING_DISHONESTY_CN.md) — 为什么行业基准测试隐藏边界情况
+- [指令集架构边界](docs/ISA_BOUNDARIES_CN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm 浮点支持
+- [项目诞生记](docs/ORIGIN_CN.md) — ea-FRDT 如何从二十行脚本长成 17 格式压测工具
+- [FAQ](docs/FAQ_CN.md) — 常见问题和边缘情况
+- [基线](docs/BASELINE_CN.md) — 参考步数与已知良好锚点
+- [运算复杂度](docs/COMPLEXITY_CN.md) — 17 种格式单步软件成本（FP32=1× 基准）
+
+## Why this exists
+
+Standard floating-point benchmarks (SPEC CPU, MLPerf, vendor math-library benchmarks) measure throughput on realistic workloads with well-behaved inputs. They do not answer the engineering questions that actually matter when you are verifying a compiler, debugging a microarchitecture, or auditing a decimal finance pipeline:
+
+- How many steps from `1.0` times `1.02` does it take to overflow `binary128`?
+- When you add `1 ULP` repeatedly to a `decimal64` BID number, at which decimal boundary does the coefficient carry wrap?
+- If you pin 8 threads to 8 cores and run the full format chain on each, does the OS scheduler still let you press Ctrl+C?
+- What does the bit pattern look like when a hand-rolled `fp8-e4m3` simulation flips from normal to subnormal to infinity?
+
+ea-FRDT exists to answer those questions directly, without a library in between.
+
+## Build
+
+### Requirements
+
+- A C23 compiler: **GCC 13+ or Clang 16+**. MSVC is not supported and is intentionally excluded (CMake aborts if it sees MSVC).
+- CMake 3.20+ (recommended) or a raw compiler invocation.
+- On Windows: `winmm` library for high-resolution timer (`timeBeginPeriod`).
+- No external dependencies. No libquadmath. No C++ runtime. Everything lives in `include/` and `src/`.
+
+### CMake
+
+```bash
+cmake -B build -DCMAKE_C_STANDARD=23
+cmake --build build -j
+```
+
+`CMakeLists.txt` declares `project(ea_FRDT LANGUAGES C)` — only C is enabled, so a C++ compiler is never invoked. CMake produces the standalone `ea-FRDT` executable. With `-DEAFRDT_BUILD_SHARED=ON` (the default) it also produces `libeafrdt.dll`, the DLL-linked `eafrdt-cli` host, the `test_capi` C-ABI acceptance program and the `eafrdt-consumer` example.
+
+### Install and consume the library
+
+```bash
+cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix /path/to/prefix
+```
+
+Installed layout: `include/c_api.h`, `lib/liblibeafrdt.dll.a` + `bin/libeafrdt.dll`, `lib/cmake/eafrdt/*.cmake`, `lib/pkgconfig/eafrdt.pc`, plus the `ea-FRDT`, `eafrdt-cli` and `eafrdt-consumer` executables in `bin/`. On Linux/macOS the same install yields `lib/libeafrdt.so*` instead of the DLL pair; `find_package` and `pkg-config` behave identically there.
+
+A consumer then needs one of:
+
+```cmake
+find_package(eafrdt 1.0 REQUIRED)          # eafrdt::eafrdt carries include dir, DLL define, threads, winmm
+target_link_libraries(my_tool PRIVATE eafrdt::eafrdt)
+```
+
+```bash
+clang -std=c23 -DEAFRDT_USE_DLL -I<prefix>/include my_tool.c \
+      -L<prefix>/lib -llibeafrdt -o my_tool.exe   # add <prefix>/bin to PATH
+```
+
+```bash
+pkg-config --cflags --libs eafrdt          # if your toolchain reads .pc files
+```
+
+`eafrdt_walk()` serialises concurrent callers internally (the reporting state is process-wide), so it is safe to call from threads but never runs two walks in parallel. The full CLI does not link the DLL — only `eafrdt-cli`, `eafrdt-consumer` and `test_capi` do.
+
+### Raw compiler
+
+```bash
+# Linux
+cc -std=c23 -O2 -Wall -Wextra -pthread \
+   -Iinclude \
+   src/main.c src/fw_num.c src/fw_str.c src/fw_globals.c src/fw_bin.c \
+   src/fw_dec.c src/fw_dpd.c src/fw_fmt.c src/fw_walk.c src/fw_dump.c \
+   src/fw_cui.c src/fw_plat.c \
+   -o ea-FRDT
+```
+
+On Windows add `-lwinmm`. For a fully static Windows binary:
+
+```bash
+# Windows (MSYS2 clang64, recommended release flags)
+C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -static \
+    -Iinclude src/*.c -lwinmm -o ea-FRDT
+```
+
+Do not link `libstdc++` / `libc++` anywhere: the tree contains no C++ translation unit, and pulling a C++ runtime in would only inflate the binary.
+
+### Build matrix in CI
+
+GitHub Actions (`.github/workflows/ci.yml`) builds and smoke-tests on three targets:
+
+| Job | OS | Compiler |
+|---|---|---|
+| `build-linux-gcc` | ubuntu-latest | gcc (system, `-std=c23`) |
+| `build-linux-clang` | ubuntu-latest | clang (system, `-std=c23`) |
+| `build-windows-clang` | windows-latest | clang (MSYS2 clang64, `-std=c23`) |
+
+No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, and RISC-V are not in CI and have never been tested** — if you get it building there, open a PR.
+
+## Quick start
+
+```bash
+# positional arg = delay_ms per step (0 = no throttle); f32, start 1.0, x1.02, walk to +inf
+./ea-FRDT 0
+
+# binary16, start at max-finite, multiply by 0.5, walk down to 0
+./ea-FRDT 0 -m fp16 -a max-finite -k 0.5
+
+# start from the smallest subnormal (independent flag, mutually exclusive with -a)
+./ea-FRDT 0 -m fp32 -s
+
+# decimal64 BID, 10 second timeout, quiet (no per-step output)
+./ea-FRDT 0 -m dec64 -t 10 -q
+
+# append hex / grouped binary bit representation in parentheses
+./ea-FRDT 0 -m fp32 --bits hex
+./ea-FRDT 0 -m fp4 --bits bin
+
+# serialize every step's raw bytes (single format); 256-byte schema v2 header + payload
+./ea-FRDT 0 -m f64 --dump walk.bin
+
+# default 13-format chain concurrently; -j gives workers per chain format
+./ea-FRDT 0 -m all -j 0-3
+
+# only fp32 and fp64 in all-mode, refresh monitor every 500 ms
+./ea-FRDT 0 -m all --only fp32,fp64 -r 500
+```
+
+## Supported formats
+
+| Group | Formats | Notes |
+|---|---|---|
+| Binary (integer) | `f16`/`fp16` `f32`/`fp32` `f64`/`fp64` | IEEE binary16/32/64 stepped on an integer significand; only the start value enters as `double` |
+| Bit-level (hand-rolled) | `fp4` `fp6` `fp8-e4m3` `fp8-e5m2` `bf16` `tf32` | Software simulation, parameterized E/M/bias |
+| Pure software | `x87` `fp128` | 80-bit x87 extended and 128-bit binary128, pure integer arithmetic; no libquadmath |
+| Decimal BID | `dec32` `dec64` `dec128` | IEEE 754-2008 binary integer decimal; dec128 uses hand-rolled `fw_u256` |
+| Decimal DPD | `dpd32` `dpd64` `dpd128` | IEEE 754-2008 densely packed decimal; real pack→unpack self-check |
+
+`-m all` runs a default chain of 13 of 17 formats (excludes DPD32/64/128 and dec128 — they are pure software and much slower). Add them explicitly with `--only dpd32,dpd64,dpd128,dec128`. The confirmation gate appears only in `-m all`: DPD/dec128 raises a red `[!!!]`; other cases (infinite loop without timeout, tiny factor) raise a yellow `[!]`. Press `y` within 10 s to continue; single-format mode skips the gate.
+
+## Command-line reference
+
+### Positional argument
+
+| Arg | Meaning |
+|---|---|
+| `delay_ms` | Milliseconds between steps; `0` = no throttle. In `-m all` the default is 10 ms. |
+
+### Start value
+
+| Flag | Meaning |
+|---|---|
+| `-a <x>` / `--start <x>` | Start at `x` (default `1.0`). Number, scientific notation, or `0x` raw bit pattern. |
+| `-a min-normal` / `min` | Smallest **normal** positive number. |
+| `-a max-finite` / `max` | Largest finite positive number. |
+| `-s` / `--subnormal` | Smallest subnormal positive. Mutually exclusive with `-a`. |
+
+### Step mode
+
+| Flag | Meaning |
+|---|---|
+| `-k <r>` / `--factor <r>` | Multiply by `r` each step. Default `1.02`. |
+| `-g mululp` | Multiply by `1 + 1 ULP`. |
+| `-g addulp` | Add `1 ULP` to the mantissa. |
+| `-g subulp` | Subtract `1 ULP` from the mantissa. |
+
+### Display and output
+
+| Flag | Meaning |
+|---|---|
+| `-f eng` / `sci` / `full` | Display notation. Default `eng`. |
+| `-d <n>` / `--digits <n>` | Mantissa digits. Default `6`; `-1` = full precision. |
+| `--bits hex` / `bin` / `off` | Append raw bit representation after the value. |
+| `-q` / `--quiet` | Suppress live per-step monitor. `--json` and `--dump` imply quiet. |
+| `--json` | Machine-readable JSON output. |
+| `--dump <file>` | Single-format: binary-serialize every step's raw bytes (schema v2, dual CRC-32). |
+| `--dump-endian little\|big` | Byte order for `--dump` records. |
+| `--dump-packed` | Compact record width (tf32 tightens from 4 B to 3 B). |
+| `--dump-raw` | Payload only, no 256-byte header (streams every step). |
+| `--dump-no-header` | Alias of `--dump-raw`. |
+| `--compare <file>` | Read-only baseline anchor: compare steps and exit reason. |
+| `--dump-events <file>` | Single-format JSONL trace. |
+| `--lang zh` / `en` | UI language. Default `zh`. |
+
+### Concurrency and control
+
+| Flag | Meaning |
+|---|---|
+| `-m all` | Concurrent mode: each worker runs the full format chain independently. |
+| `-j <spec>` | Workers per chain format, positionally (`-j 4` = 4 for the first format, 1 for the rest). Does not pin. |
+| `--only <formats>` | Comma-separated subset in `-m all`. |
+| `-t <s>` / `--timeout <s>` | Timeout in seconds. `0` = run to overflow/underflow. |
+| `-l <n>` / `--loop <n>` | Loop count. `-1` = infinite. |
+| `--steps <n>` | Stop after exactly N steps. |
+| `--self-test` | Pure-logic preflight (CRC-32, DPD round-trip, BID metadata). |
+| `--pin <core>` | Bind thread to one core (single format only). |
+| `--boost` | Raise thread priority (single format only). |
+| `--max-seconds <s>` | Wall-clock hard cap. |
+| `--preset iron` / `--iron` | Single format: boost + 60 s wall cap. |
+| `--pairwise <A,B>` | Same-start compare (whitelisted pairs). |
+| `--sample-window <ms>` | Throughput distribution per window. |
+| `--probe boundaries` | Fixed-32-step batch table (8 formats × 4 starts). |
+
+### Safety
+
+Hard exits (code `2`) on invalid input: bad factor, unknown format, invalid flag values, conflicting special starts, malformed `0x` patterns, a missing positional `delay_ms` (one stderr line instead of the help page), etc. Rejection paths never emit a partial JSON record. Slow-format warnings go to stderr and are never silenced by `-q` (`stdout` stays machine-readable); in `-m all` the yellow `[!]` / red `[!!!]` notes are still followed by the 10 s y/n gate.
+
+Single-format runs end with one `TOTAL <n> steps · <reason> · wall <t>` footer, including quiet runs; `--json` suppresses it and `-m all` still closes with its summary table.
+
+## Exit reasons
+
+`overflow->inf` · `underflow->0` · `identity->stop` · `safety->limit` · `timeout` · `nan->nan` · `fixed-steps`. Outer control: `cancelled`. Ctrl+C exits via `_Exit(130)` with no summary and no record.
+
+## Limitations
+
+- The step counter is `fw_u128` (two 64-bit words, hand-rolled carry); the x87 64×64 and the fp128 112×112 products go through `fw_u128_mul64` / `fw_u256_mul`; dec128 BID uses `fw_u256`. Nothing uses `__int128`, `long double` or a compiler bignum extension.
+- DPD32/64/128 and dec128 are excluded from default `-m all` (13 of 17) because they are much slower; enable with `--only`.
+- No MSVC, no C++ compiler in the build graph at all. No GPU offload. No WebAssembly target yet.
+- **Other platforms (macOS, BSD, ARM, RISC-V) have never been tested** — if you get it building, open a PR.
+
+## Disclaimer
+
+This is an extreme microarchitecture stress tool. `-l -1` without `-t` fully saturates every CPU core. Long full-load runs may cause thermal throttling, fan noise, hardware wear, or system instability. Ensure adequate cooling. You run this at your own risk.
+
+## Architecture
+
+```
+include/
+  fw.h                enums, u128/u256 step counter, fw_val tagged union, fw_result, globals
+  fw_fmt.h            format registry, per-family engine prototypes, fw_walk_format
+  fw_str.h            string builder, bit strings, number formatting, parsing
+  fw_dump.h           schema v2 dump layer (header, CRC-32, records)
+  fw_cui.h            single presentation layer: colours, number grouping, tables, labels
+  fw_plat.h           OS abstraction: thread affinity, timer, core count, threads
+src/
+  fw_internal.h       cross-module internals
+  fw_num.c            hand-rolled u128 / u256 arithmetic
+  fw_str.c            sb, bit strings, render, parse
+  fw_globals.c        globals, bilingual strings, throughput sampling
+  fw_bin.c            binary families: FK_BIN, FK_X87, FK_Q128
+  fw_dec.c            decimal BID: FK_DEC, FK_BIGDEC
+  fw_dpd.c            decimal DPD + dpd_encode3/decode3
+  fw_fmt.c            format registry, family dispatch, shared rendering, packing
+  fw_walk.c           the single stepping driver for all 17 formats
+  fw_dump.c           dump v2 writer + CRC32
+  fw_cui.c            terminal presentation
+  fw_plat.c           Win32 / POSIX platform layer + worker threads
+  main.c              argv parsing, dispatch, JSON, self-test, probe, pairwise
+libeafrdt/            C-ABI shared library (libeafrdt.dll), DLL-linked host, C API test
+examples/             external-consumer example (consumer.c + standalone CMake project)
+cmake/                eafrdtConfig.cmake.in, eafrdt.pc.in (find_package / pkg-config)
+tests/                run_tests.ps1 + verify_endian.py / verify_raw.py / verify_cli_contract.ps1
+                      + verify_parity.ps1 + oracle_fp128.py / oracle_dec128.py
+dump_inspect.py       schema v2 validator
+```
+
+Key design choices:
+
+- **One engine, 17 formats.** A format is a registry row (kind + parameters); `fw_walk_format` has no per-format copy and no function pointers per step.
+- **Plain struct values.** `fw_val` is a 112-byte struct (sign/exp/man/lo, a `kind` tag and a decimal digit buffer), so there is no virtual dispatch and no heap value object.
+- **Value-copy everything.** Workers own their params and format chain; no shared mutable state.
+- **No per-worker shared state.** Each worker keeps its state on its own stack and writes only its own `worker_arg`; results are merged per format after join, so there is no cache line to pad and no lock to take.
+- **Core pinning.** Windows `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`. No-op where unsupported.
+- **Pure software formats.** x87/fp128 in integer arithmetic; dec128 on `fw_u256`. No `long double`, no libquadmath, no `__int128`.
+- **DPD is self-checking.** The pack→unpack round-trip is exercised by `--self-test` (1017 checks, `FAILS=0`).
+
+## Repository layout
+
+```
+include/   fw*.h — base types, format registry, dump, CUI, platform
+src/       12 C23 translation units: main + numerics + engines + walk/dump/cui/plat
+docs/      paired CN/EN documentation
+libeafrdt/ optional C-ABI shared library (DLL) + C ABI/CLI/test sources
+backup/    the retired C++23 implementation, kept for reference and bit-parity diffing
+tests/     contract, endian, raw-dump and CLI verifiers
+.github/workflows/ci.yml   Build + smoke test (Linux GCC, Linux Clang, Windows Clang)
+CMakeLists.txt   project(ea_FRDT LANGUAGES C), C_STANDARD 23
+LICENSE    MIT
+```
+
+## License
+
+MIT. See `LICENSE`.
+
+<sub>The algorithm may misbehave occasionally.</sub>
+
+<sub><sub><sub><sub><sub><sub><sub><sub><sub><sub><sub>Extreme Architecture - Floating-point Rigorous Devil Test</sub></sub></sub></sub></sub></sub></sub></sub></sub></sub></sub>

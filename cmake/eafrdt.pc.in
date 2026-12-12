@@ -1,0 +1,12 @@
+# Relocatable: the file lives at <prefix>/lib/pkgconfig/eafrdt.pc.
+prefix=${pcfiledir}/../..
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: eafrdt
+Description: ea-FRDT 17-format floating-point walker (C ABI)
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -l@EAFRDT_PC_LIBNAME@
+Libs.private: @EAFRDT_PC_PRIVATE@
+Cflags: -I${includedir}

@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Cancel superseded runs on the same ref
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least-privilege default
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            os: ubuntu-24.04
+            cc: gcc
+            gen: ""
+            msys: ""
+            shell: bash
+          - name: linux-clang
+            os: ubuntu-24.04
+            cc: clang
+            gen: ""
+            msys: ""
+            shell: bash
+          - name: windows-clang64
+            os: windows-latest
+            cc: clang
+            gen: Ninja
+            msys: clang64
+            shell: msys2 {0}
+          - name: windows-ucrt64-gcc
+            os: windows-latest
+            cc: gcc
+            gen: Ninja
+            msys: ucrt64
+            shell: msys2 {0}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.cc }} cmake ninja-build python3
+
+      - name: Set up MSYS2 (${{ matrix.msys }})
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msys }}
+          update: true
+          install: >-
+            ${{ matrix.msys == 'clang64' && 'clang' || 'gcc' }}
+            cmake
+            ninja
+            python
+
+      - name: Toolchain identity (GNU/Clang only, never MSVC)
+        run: |
+          ${{ matrix.cc }} --version | head -1
+
+      # Build, warning gate, --self-test, per-engine smoke, v2 dump +
+      # dump_inspect + exact-model oracles, install + external consumer + C ABI,
+      # 1 MiB red line. Same script in all four cells; see tests/ci_smoke.sh.
+      - name: Build and full smoke
+        env:
+          CC: ${{ matrix.cc }}
+          GEN: ${{ matrix.gen }}
+          PY: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: bash tests/ci_smoke.sh
+
+      - name: Upload Windows binary
+        if: runner.os == 'Windows' && matrix.msys == 'clang64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ea-FRDT-windows-clang64
+          path: build-ci/ea-FRDT.exe
+          retention-days: 14
+
+      - name: Upload smoke logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs-${{ matrix.name }}
+          path: |
+            build-ci-tmp/*.log
+            build-ci-tmp/*.err
+          retention-days: 7
