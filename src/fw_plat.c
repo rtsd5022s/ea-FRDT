@@ -310,7 +310,8 @@ void fw_restore_thread_scheduling(void) {
         memset(&sp, 0, sizeof(sp));
         pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
         errno = 0;
-        (void)nice(0);
+        int restored = nice(0); /* back to the inherited nice value */
+        (void)restored;
         g_priority_applied = false;
     }
 #endif
