@@ -157,7 +157,9 @@ bool fw_set_thread_affinity(int core) {
 #endif
 }
 
+#ifdef _WIN32
 static bool g_priority_applied = false;
+#endif
 void fw_boost_thread_priority(void) {
 #ifdef _WIN32
     if (SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) g_priority_applied = true;
