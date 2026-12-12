@@ -102,6 +102,22 @@ pkg-config output valid.
   `reason=6` (`fixed`); the inspector printed `? (0x06)` because its name table
   stopped at 5. The table now includes `fixed`, and the schema table in
   `docs/IMPLEMENTATION_{EN,CN}.md` lists code 6.
+- **`fw_str.c` used `errno` without `<errno.h>`.** MSYS2 headers pulled it in
+  transitively, glibc does not, so the Linux cells failed to compile.
+- **`fw_plat.c` built with `-Wunused-variable` on POSIX.** `g_priority_applied` is now
+  Win32-only, matching the only code that uses it.
+- **`-Wmaybe-uninitialized` on the CPUID brand read.** GCC 16 at `-O3` cannot prove the
+  `__get_cpuid` outputs are written; `eax/ebx/ecx/edx` are initialised to 0.
+- **libm was not linked outside Windows.** `pow`/`floor`/`log10` resolve through msvcrt
+  on MSYS2 but live in `libm` on glibc; CMake links `m` on UNIX and `eafrdt.pc` carries
+  `-lm` in `Libs.private`.
+- **The Windows CI cells built the wrong toolchain.** MSYS2 puts `/usr/bin` first, so
+  `cc` and `cmake` resolved to MSYS-native tools (msys-2.0.dll, POSIX path semantics)
+  and produced an MSYS binary. Each cell now installs `mingw-w64-*-x86_64-{clang,gcc,
+  cmake,ninja,python}` and is driven by `/<msystem>/bin` first on `PATH`, with the
+  compiler, the install prefix and the consumer's `CMAKE_PREFIX_PATH` handed to CMake
+  in the form its flavour expects (`D:/…` for native cmake via an initial-cache file,
+  POSIX for MSYS cmake). The gate prints the resolved `cc`, `cmake` and path form.
 - **Stale "native path" wording.** f16/f32/f64 are `FK_BIN` integer simulations like
   the rest; the format tables, FAQ and testing notes that still called them "native"
   (README, PARAMETERS, IMPLEMENTATION, TESTING_DISHONESTY) were corrected, and
