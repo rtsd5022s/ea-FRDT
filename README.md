@@ -257,6 +257,14 @@ Hard exits (code `2`) on invalid input: bad factor, unknown format, invalid flag
 
 Single-format runs end with one `TOTAL <n> steps · <reason> · wall <t>` footer, including quiet runs; `--json` suppresses it and `-m all` still closes with its summary table.
 
+An interactive single-format run prints three blocks around the live line:
+
+- **engine** — format name/token, engine family and record width, bit-field split and bias, max finite and min subnormal, significand or digit budget, start value with its bit pattern, factor (rendered plus raw double), timeout / refresh / delay.
+- **live line** — `[steps/total] FMT = value · elapsed · steps/s · %` with the bit pattern appended under `--showbits`. The `total` half only appears when `--steps` fixes a budget.
+- **summary** — grouped step count, exit reason, final value, wall clock with throughput, peak rate for `--sample-window`, and the dump path/size when `--dump` is on; the historical `TOTAL …` footer stays the last line.
+
+`-q`, `--json`, `--dump` and `--dump-events` keep the old terse behaviour (footer only). `-m all` tables carry `engine`, per-format `steps/s`, a `total` row and a wall-clock/aggregate-rate footer.
+
 ## Exit reasons
 
 `overflow->inf` · `underflow->0` · `identity->stop` · `safety->limit` · `timeout` · `nan->nan` · `fixed-steps`. Outer control: `cancelled`. Ctrl+C exits via `_Exit(130)` with no summary and no record.

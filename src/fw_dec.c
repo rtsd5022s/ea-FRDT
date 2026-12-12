@@ -305,7 +305,9 @@ fw_val bigdec_mul(fw_val a, fw_val b) {
         r.inf = 1;
         return r;
     }
-    if (exp < -6143) {
+    if (nd > 0 && exp + nd - 1 < 1 - 6144) {
+        /* Underflow keys on the leading digit: a min-normal start (10^-6143)
+           must survive the first multiply instead of collapsing to zero. */
         snprintf(r.coeff, sizeof(r.coeff), "0");
         r.exp = 0;
         r.sign = 0;

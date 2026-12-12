@@ -120,18 +120,18 @@ ea-FRDT 0 -m all --only f32 -l 3 -q --json  → "steps":13443   （3 × 4481）
 
 ## 输出
 
-人类可读表格（默认），每格式一行，最后是墙钟：
+人类可读表格（默认），每格式一行，末尾是 `total` 合计行与墙钟脚注：
 
 ```
 == -m all 并发遍历 ==
-format                    steps   elapsed_ms  reason                 final_value
------------- ------------------ ------------  ---------------------- ------------------------------
-FP32                       4481        0.547  overflow->inf          337.856895e36
-Dec32[BID]                11279        2.338  overflow->inf          9.834248e+96
-FP4                          16        0.016  identity->stop         1.000000e0
-
-wall 7.227 ms
+format     engine                steps  elapsed_ms    steps/s  reason         final_value
+FP32       FK_BIN                  630    1000.926        629  timeout        261.880500e3
+Dec32[BID] FK_DEC                  637    1000.922        636  timeout        300.823100e+3
+total      -                     1,267    1005.865      1.3 K  -              -
+墙钟 1.006 s · 合计 1,267 步 · 1.00 worker/格式 · 循环 1 轮
 ```
+
+步数按千分位分组；`elapsed_ms` 是该格式所有 worker 里最长的一条链，`steps/s` 由该格式步数除以其耗时现算；合计行是各格式步数之和与进程墙钟，脚注再给 worker/格式比与循环轮数。`-q` 时整表省略（`--json` 同样不出表）。
 
 `--json`（机器可读，单行，不出表格）：
 

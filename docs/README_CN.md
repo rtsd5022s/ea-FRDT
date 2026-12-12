@@ -238,19 +238,39 @@ dump_inspect.py        schema v2 校验器：头/载荷双 CRC-32、长度与记
 
 ## 输出样例
 
-单模式非静默：
+单模式非静默（`ea-FRDT 0 -m dec32 --steps 3 --showbits hex`，ANSI 色已剥离）：
 
 ```
-Decimal32 walk: start=1.0, step=multiplied, x1.02, delay=0ms (0=unlimited)
-  [BID] coeff=1000000 exp10=-6 hex=25F00000
-  [BID-SELFCHECK] OK
-[step 1234] x = 1.299...e+00 (hex=3F...C)
-[step 5678] overflow->inf  (42 ms)
+ea-FRDT 1.0.6 · C23 integer core
+Clang 23.1.3 · Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
+8 逻辑 / 4 物理线程 · 高精度计时器
+--------------------------------------------------------------------------
 
-总计 5,678 步  ·  overflow->inf  ·  墙钟 42ms
+▌ 引擎 / engine ────────────────────────────
+  format         Dec32[BID] (dec32) · FK_DEC · 4 B/step
+  layout         1 + 5 + 6 + 20 bits · BID
+  range          max 9.999999e+96 · min 1.000000e-101
+  precision      7 decimal digits · emax 96 · bias 101
+  start          default · 1.000000e+0 · 0x25F00000
+  factor         1.020000e+0 (step multiplied, raw double 1.02)
+  limits         timeout 0 s · refresh 每步刷新 · delay 0.000 ms
+
+[               0/3] Dec32[BID] = 1.000000e+0      0.000 ms           - steps/s    0%  0x25F00000
+[               1/3] Dec32[BID] = 1.020000e+0      0.037 ms      26.8 K steps/s   33%  0x25F04E20
+[               2/3] Dec32[BID] = 1.040400e+0      0.298 ms       6.7 K steps/s   67%  0x25F09DD0
+[               3/3] Dec32[BID] = 1.061208e+0      0.351 ms       8.5 K steps/s  100%  0x25F0EF18
+
+▌ 结果 / summary ────────────────────────────
+  steps          3
+  reason         fixed-steps
+  final          1.061208e+0  （达到 --steps 上限）
+  wall           0.351 ms · 8.5 K steps/s
+总计 3 步 · fixed-steps · 墙钟 0.351 ms
 ```
 
-DPD 单模式额外打印 `[DPD-SELFCHECK] OK`；若 pack→unpack 往返不一致，stderr 报 `MISMATCH`。并发模式每 worker 实时一行吞吐，结束后每 worker 一节表（格式 / 单次步数 / 累计步数 / 退出 / 耗时ms，总墙钟在小节标题），末行给总步数、`worker × 格式` 计数、墙钟与总吞吐。
+实时行的方括号只在 `--steps` 给出固定预算时显示 `已走/总量`，否则只显示步数；`--showbits hex|bin` 才追加位串。结束卡片的 `throughput` 行仅在 `--sample-window` 时出现，`dump` 行仅在 `--dump` 时出现。
+
+`-q`/`--json`/`--dump`/`--dump-events` 回到旧的极简形态：只留 `总计` 尾行（`--json` 连尾行都不打印）。并发模式表头为 `format / engine / steps / elapsed_ms / steps/s / reason / final_value`，带 `total` 合计行与墙钟+总吞吐脚注。
 
 单格式无论是否 `-q`，都在退出前打出这一行 `总计` 尾行（`--json` 不打印，机器输出独占 stdout；`--dump`/`--dump-events` 隐式静默但保留尾行）；`-m all` 不打印该尾行，仍以汇总表收尾。
 

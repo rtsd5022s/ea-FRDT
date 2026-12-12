@@ -49,7 +49,7 @@ ea-FRDT 0 -m x87 -t 10
 
 **`-l <n>`**：循环次数；默认 `1`；`0` 归 1；`-1` 无限；`>1` 重复（上限 1,000,000）；`< -1` 拒绝。
 
-**`-q` / `--quiet`**：抑制实时行与结束行；结果仍写入 `RunResult`，并在退出时打印一行 `总计 <N> 步 · <退出原因> · 墙钟 <t>` 尾行（`--json` 下不打印，机器输出独占 stdout）。`--dump`/`--dump-events` 隐式静默，同样只留尾行。
+**`-q` / `--quiet`**：抑制标题块、引擎卡片、实时行与结束卡片；结果仍写入 `RunResult`，并在退出时打印一行 `总计 <N> 步 · <退出原因> · 墙钟 <t>` 尾行（`--json` 下不打印，机器输出独占 stdout）。`--dump`/`--dump-events` 隐式静默，同样只留尾行。
 
 **`--json`**：输出一个机器可读对象（format/steps/elapsed/steps_per_sec/reason/final_value/params/system/timestamp）。
 
@@ -69,10 +69,10 @@ while (未退出) {
     步数++
     classify(当前值)            // overflow / underflow / identity / nan
     if (步数 达到 --steps) { reason=fixed-steps; break }
-    if (!quiet) 打印当前值
+    if (!quiet) 打印实时行（步数/总量、值、位型、耗时、步率、百分比）
     if (delay_ms > 0) sleep(delay_ms)
 }
-结果写入 RunResult；非 JSON 单格式打印 总计 尾行
+结果写入 RunResult；非 JSON 单格式先打印结束卡片，再打印 总计 尾行
 ```
 
 DPD 三格式走手写循环，但遵守同一组上限（`--steps`、`--max-seconds`/`-t`）并调用同一个尾行函数，行为与模板驱动一致。

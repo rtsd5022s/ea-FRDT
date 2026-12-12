@@ -94,6 +94,28 @@ void sb_set(fw_sb *s, const char *text) {
     sb_put(s, text);
 }
 
+/* Group a plain decimal digit string in threes with commas: "1252586" ->
+ * "1,252,586". Anything that is not all digits is copied verbatim. */
+void fw_group_commas(const char *in, char *out, size_t cap) {
+    size_t n = strlen(in), pos = 0;
+    bool digits = n > 0;
+    for (size_t i = 0; i < n; i++)
+        if (in[i] < '0' || in[i] > '9') digits = false;
+    if (!digits) {
+        snprintf(out, cap, "%s", in);
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (i > 0 && (n - i) % 3 == 0) {
+            if (pos + 2 > cap) break;
+            out[pos++] = ',';
+        }
+        if (pos + 2 > cap) break;
+        out[pos++] = in[i];
+    }
+    out[pos] = '\0';
+}
+
 /* --------------------------------------------------------------- bit render */
 void fw_bits_to_hex(const char *bits, char *out, size_t cap) {
     size_t n = strlen(bits);

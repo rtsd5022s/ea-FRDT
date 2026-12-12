@@ -21,5 +21,6 @@ void sb_printf(fw_sb *s, const char *fmt, ...) __attribute__((format(printf, 2, 
 void sb_repeat(fw_sb *s, char c, int n);
 const char *sb_str(fw_sb *s);
 void sb_set(fw_sb *s, const char *text);
+void fw_group_commas(const char *in, char *out, size_t cap);
 
 #endif /* FW_STR_H */

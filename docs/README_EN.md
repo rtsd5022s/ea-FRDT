@@ -251,19 +251,39 @@ Key choices: one tagged union `fw_val` (`kind`/`sign`/`inf`/`exp`/`man`/`lo`/`co
 
 ## Output samples
 
-Single mode, non-quiet:
+Single mode, non-quiet (`ea-FRDT 0 -m dec32 --steps 3 --showbits hex`, ANSI stripped):
 
 ```
-Decimal32 walk: start=1.0, step=multiplied, x1.02, delay=0ms (0=unlimited)
-  [BID] coeff=1000000 exp10=-6 hex=25F00000
-  [BID-SELFCHECK] OK
-[step 1234] x = 1.299...e+00 (hex=3F...C)
-[step 5678] overflow->inf  (42 ms)
+ea-FRDT 1.0.6 · C23 integer core
+Clang 23.1.3 · Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
+8 logical / 4 physical threads · high-resolution timer
+--------------------------------------------------------------------------
 
-TOTAL 5,678 steps  ·  overflow->inf  ·  wall 42ms
+▌ engine ────────────────────────────
+  format         Dec32[BID] (dec32) · FK_DEC · 4 B/step
+  layout         1 + 5 + 6 + 20 bits · BID
+  range          max 9.999999e+96 · min 1.000000e-101
+  precision      7 decimal digits · emax 96 · bias 101
+  start          default · 1.000000e+0 · 0x25F00000
+  factor         1.020000e+0 (step multiplied, raw double 1.02)
+  limits         timeout 0 s · refresh every step · delay 0.000 ms
+
+[               0/3] Dec32[BID] = 1.000000e+0      0.000 ms           - steps/s    0%  0x25F00000
+[               1/3] Dec32[BID] = 1.020000e+0      0.037 ms      26.8 K steps/s   33%  0x25F04E20
+[               2/3] Dec32[BID] = 1.040400e+0      0.298 ms       6.7 K steps/s   67%  0x25F09DD0
+[               3/3] Dec32[BID] = 1.061208e+0      0.351 ms       8.5 K steps/s  100%  0x25F0EF18
+
+▌ summary ────────────────────────────
+  steps          3
+  reason         fixed-steps
+  final          1.061208e+0  (step cap reached)
+  wall           0.351 ms · 8.5 K steps/s
+TOTAL 3 steps · fixed-steps · wall 0.351 ms
 ```
 
-DPD single mode additionally prints `[DPD-SELFCHECK] OK` (a `MISMATCH` on stderr means the pack→unpack round-trip failed). Concurrent mode shows per-worker live throughput and, after completion, one table per worker (Format / loop_steps / all_steps / exit / elapsed_ms, with the wall clock in the section subtitle) plus a final `TOTAL` line with steps, the worker × format counts, wall clock and aggregate throughput.
+The bracketed counter shows `done/total` only when `--steps` fixes a budget; the bit pattern is appended under `--showbits hex|bin`. The summary gains a `throughput` row under `--sample-window` and a `dump` row under `--dump`.
+
+`-q`/`--json`/`--dump`/`--dump-events` keep the old terse shape: footer only (`--json` prints none). The `-m all` table is now `format / engine / steps / elapsed_ms / steps/s / reason / final_value`, followed by a `total` row and a wall-clock plus aggregate-rate footnote.
 
 Every single-format run closes with that `TOTAL` footer, quiet or not (omitted under `--json`, which owns stdout; `--dump`/`--dump-events` imply quiet yet keep the footer). `-m all` never prints it and still ends with its summary table.
 

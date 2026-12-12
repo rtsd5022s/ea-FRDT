@@ -25,6 +25,29 @@ static void render_value(const fw_fmt *f, const fw_val *v, fw_disp_fmt df, int d
     fw_val_render(f, v, df, digits, out, cap);
 }
 
+/* Counters can exceed a double's exact integer range; only the live display and
+ * the summary rate need them as doubles, so a decimal round-trip is enough. */
+static double u128_as_double(const fw_u128 *v) {
+    char b[40];
+    fw_u128_to_dec(v, b, sizeof(b));
+    return strtod(b, NULL);
+}
+
+/* Fraction of a fixed step budget already spent, or -1 when the run is open-ended
+ * (natural termination, timeout, or a user interrupt). */
+static double live_progress(const fw_u128 *steps) {
+    if (fw_u128_is_zero(&g_fixed_steps)) return -1.0;
+    double lim = u128_as_double(&g_fixed_steps);
+    if (lim <= 0.0) return -1.0;
+    double p = u128_as_double(steps) / lim;
+    return p > 1.0 ? 1.0 : p;
+}
+
+static double live_rate(const fw_u128 *steps, double elapsed_ms) {
+    if (elapsed_ms <= 0.0) return 0.0;
+    return u128_as_double(steps) / (elapsed_ms / 1000.0);
+}
+
 static void emit_event(const char *kind, const fw_u128 *steps, double elapsed_ms,
                        const char *value, int reason) {
     if (!g_events_file) return;
@@ -72,7 +95,9 @@ void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_
     memset(out, 0, sizeof(*out));
     snprintf(out->name, sizeof(out->name), "%s", f->name);
 
-    if (live) cui_live_line(f, &cur, &steps, 0.0, bits, df, digits, true);
+    if (live)
+        cui_live_line(f, &cur, &steps, fw_u128_is_zero(&g_fixed_steps) ? NULL : &g_fixed_steps, 0.0,
+                      bits, df, digits, 0.0, live_progress(&steps));
 
     render_value(f, &cur, df, digits, val, sizeof(val));
     emit_event("start", &steps, 0.0, val, -1);
@@ -130,7 +155,9 @@ void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_
         if (live) {
             if (now >= next_refresh) {
                 render_value(f, &cur, df, digits, val, sizeof(val));
-                cui_live_line(f, &cur, &steps, elapsed, bits, df, digits, false);
+                cui_live_line(f, &cur, &steps,
+                              fw_u128_is_zero(&g_fixed_steps) ? NULL : &g_fixed_steps, elapsed, bits,
+                              df, digits, live_rate(&steps, elapsed), live_progress(&steps));
                 next_refresh = now + (double)refresh_ms;
                 emit_event("sample", &steps, elapsed, val, -1);
             }
@@ -172,14 +199,9 @@ void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_
     out->done = true;
 
     if (live) {
-        cui_live_line(f, &cur, &steps, elapsed, bits, df, digits, false);
+        cui_live_line(f, &cur, &steps, fw_u128_is_zero(&g_fixed_steps) ? NULL : &g_fixed_steps,
+                      elapsed, bits, df, digits, live_rate(&steps, elapsed), live_progress(&steps));
         printf("\n");
-        char ssteps[40];
-        fw_u128_to_dec(&steps, ssteps, sizeof(ssteps));
-        printf("%ssteps%s %s%s%s   %sreason%s %s   %svalue%s %s%s%s\n",
-               C_DIM, C_RST, C_BOLD, ssteps, C_RST,
-               C_DIM, C_RST, fw_reason_name(reason),
-               C_DIM, C_RST, C_BOLD, val, C_RST);
     }
     emit_event("exit", &steps, elapsed, val, reason);
     if (g_sample_window_ms > 0 && elapsed > seg_t0 - t0) {

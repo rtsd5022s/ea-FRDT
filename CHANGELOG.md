@@ -39,6 +39,22 @@ pkg-config output valid.
 
 ### Added
 
+- **Interactive console layout.** The single-format run now prints a three-part report instead
+  of two banner lines and a footer: a header (version, compiler, CPU, logical/physical threads,
+  timer source), an `engine` card (format name/token, engine family and record width, bit-field
+  split and bias, max finite and min subnormal, significand or digit budget, start value with its
+  bit pattern, factor with the raw double, timeout/refresh/delay), and a `summary` card (grouped
+  step count, exit reason, final value, wall clock with throughput, `--sample-window` peak rate,
+  dump path/size/geometry). The live line gained `steps/total`, a rate column and a percent
+  indicator (the total half only when `--steps` fixes a budget); the historical
+  `TOTAL <n> steps · <reason> · wall <t>` footer stays the last line, so `-q` and the contract
+  checks are unchanged. `-m all` tables gained an `engine` column, a per-format `steps/s`
+  column, a `total` row and a wall-clock/aggregate-rate footnote; `--pairwise` and
+  `--probe boundaries` use the same column shape. `-q`, `--json`, `--dump` and
+  `--dump-events` keep the terse output.
+- **`tests/verify_cli_contract.ps1` section M** (9 checks, 88 total): locks the engine card,
+  the throughput column, the summary card, the start bit pattern, `-q` suppressing both cards
+  while keeping the footer, and an unaffected `-m all --json` shape.
 - **Library packaging.** `libeafrdt` is now installable and consumable: `cmake --install`
   places `include/c_api.h`, `bin/libeafrdt.dll`, `lib/liblibeafrdt.dll.a`,
   `lib/cmake/eafrdt/*.cmake` and `lib/pkgconfig/eafrdt.pc`; consumers use
@@ -62,6 +78,18 @@ pkg-config output valid.
 
 ### Fixed
 
+- **Decimal `-a min-normal` / `-a max-finite` / `-s` were silently ignored.** `start_of()` in
+  `main.c` handled FK_BIN / FK_X87 / FK_Q128 explicitly and sent FK_DEC / FK_BIGDEC / FK_DPD to
+  `fw_val_from_double(1.0)`, so every decimal boundary start walked from 1.0 instead of the
+  requested boundary. All three families now build the real boundaries (sig nines at `emax`;
+  `1` followed by `sig-1` zeros at `1-emax-(sig-1)`; a lone `1` for the minimum subnormal).
+- **DPD underflow keyed on the last digit's exponent.** `dpd_mul` compared `exp` (exponent of the
+  least significant digit) with `1-emax`, so a min-normal start (`10^(1-emax)`, `exp = 1-emax-(sig-1)`)
+  collapsed to zero on the first step. It now compares the leading digit's exponent, matching
+  `dec_mul`: dec32/dpd32 and dec64/dpd64 min-normal walks agree again (22,326 and 89,301 steps).
+- **dec128 (BID) underflow had the same defect.** `bigdec_mul` tested `exp < -6143` with the
+  least-significant-digit exponent, so min-normal collapsed immediately; it now tests
+  `exp + nd - 1`, and dec128/dpd128 min-normal agree at 1,428,809 steps.
 - **u256 multiply carry.** `fw_u256_mul` folded three addends with a two-indicator carry
   test that over-counts by one when `r + plo` wraps; `fw_u256_mul128` had the same shape.
   This misplaced the low mantissa bits of fp128 products (+1 ulp on most steps). Both are

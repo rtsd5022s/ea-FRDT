@@ -49,7 +49,7 @@ The first positional argument is `delay_ms` (per-step throttle, `0` = no throttl
 
 **`-l <n>`**: loop count; default `1`; `0` treated as `1`; `-1` infinite; `>1` repeats (cap 1,000,000); values `< -1` rejected.
 
-**`-q` / `--quiet`**: suppress the live per-step and finish lines; the result is still captured in `RunResult`, and the run closes with one `TOTAL <n> steps · <reason> · wall <t>` footer (omitted under `--json`, which owns stdout). `--dump`/`--dump-events` imply quiet and keep that same footer.
+**`-q` / `--quiet`**: suppress the banner, the engine card, the live line and the summary card; the result is still captured in `RunResult`, and the run closes with one `TOTAL <n> steps · <reason> · wall <t>` footer (omitted under `--json`, which owns stdout). `--dump`/`--dump-events` imply quiet and keep that same footer.
 
 **`--json`**: one machine-readable object (format/steps/elapsed/steps_per_sec/reason/final_value/params/system/timestamp).
 
@@ -72,7 +72,7 @@ while (!exited) {
     if (live && refresh due) redraw live line
     if (delay_ms > 0) sleep(delay_ms)
 }
-store result in fw_result; live single runs print the TOTAL footer
+store result in fw_result; live single runs print the summary card, then the TOTAL footer
 ```
 
 All 17 formats share this one driver: `fw_val_step` dispatches to `bin_mul` / `x87_mul` / `q128_mul` / `dec_mul` / `bigdec_mul` / `dpd_mul`, so caps, reasons and the footer are identical by construction — DPD included.
@@ -134,7 +134,7 @@ The first positional argument `delay_ms` is the per-step wait: `0` = unthrottled
 
 ## Output and colour
 
-stdout carries results, stderr carries errors. `-q` trims the output for scripting but still leaves the closing `TOTAL …` footer, so a quiet run keeps reporting steps, reason and wall clock. ANSI colours: cyan banners, grey info, green normal, yellow warnings, red errors; terminals without ANSI support show escape remnants. `--lang` switches the `tr()` pair.
+stdout carries results, stderr carries errors. An interactive run prints a banner (version, compiler, CPU, thread counts, timer source), an `engine` card (format, layout, range, precision, start + bits, factor, limits), the live line, and a `summary` card (steps, reason, final value, wall clock + throughput, optional peak rate and dump stats). `-q` trims all of that for scripting but still leaves the closing `TOTAL …` footer, so a quiet run keeps reporting steps, reason and wall clock. ANSI colours: cyan banners, grey info, green throughput, yellow warnings, red errors; terminals without ANSI support show escape remnants. `--lang` switches the `tr()` pair.
 
 ## Notes
 

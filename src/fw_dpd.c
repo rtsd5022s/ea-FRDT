@@ -152,7 +152,9 @@ fw_val dpd_mul(const fw_fmt *f, fw_val a, double factor) {
     int top_exp = r.exp + r.nd - 1;
     if (top_exp > f->emax) {
         r.inf = 1;
-    } else if (r.exp < -f->emax + 1) {
+    } else if (top_exp < 1 - f->emax) {
+        /* Underflow keys on the leading digit's exponent, not the last digit's:
+           a min-normal start (10^(emin)) must survive the first multiply. */
         r.nd = 1;
         r.digits[0] = 0;
         r.exp = 0;

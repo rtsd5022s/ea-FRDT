@@ -214,6 +214,29 @@ Check ($ec -eq 2) "L9 unknown probe target rejected ec=2 (got $ec)"
 $ec = Invoke-Cli @('--probe','boundaries','--steps','5') (Join-Path $TmpDir 'l10o') (Join-Path $TmpDir 'l10e')
 Check ($ec -eq 2) "L10 probe + --steps rejected ec=2 (got $ec)"
 
+# M. Human-readable display contract: the rich cards appear only in interactive
+#    runs; --quiet stays terse; -m all keeps its table plus totals.
+$m1 = Join-Path $TmpDir 'm1.out'
+$ec = Invoke-Cli @('0','-m','f32','--steps','20') $m1 (Join-Path $TmpDir 'm1.err')
+$m1t = if (Test-Path $m1) { Get-Content $m1 -Raw } else { '' }
+Check ($ec -eq 0) "M1 interactive run exits 0 (got $ec)"
+Check ($m1t.Contains('engine'))            "M2 interactive run prints the engine card"
+Check ($m1t.Contains('steps/s'))           "M3 interactive run reports throughput"
+Check ($m1t -match '总计 20 步|TOTAL 20 steps') "M4 interactive run keeps the footer count"
+Check ($m1t.Contains('summary') -and $m1t.Contains('reason')) "M5 interactive run prints the summary card"
+Check ($m1t.Contains('0x'))                "M6 interactive run shows the start bit pattern"
+
+$m7 = Join-Path $TmpDir 'm7.out'
+$ec = Invoke-Cli @('0','-m','f32','--steps','20','-q') $m7 (Join-Path $TmpDir 'm7.err')
+$m7t = if (Test-Path $m7) { Get-Content $m7 -Raw } else { '' }
+Check ($ec -eq 0 -and -not $m7t.Contains('engine') -and -not $m7t.Contains('summary')) "M7 --quiet suppresses both cards"
+Check ($m7t -match '总计 20 步|TOTAL 20 steps') "M8 --quiet still prints the footer"
+
+$m9 = Join-Path $TmpDir 'm9.out'
+$ec = Invoke-Cli @('1','-t','1','-q','-m','all','--only','f32,dec32','-y','--json') $m9 (Join-Path $TmpDir 'm9.err')
+$m9t = if (Test-Path $m9) { Get-Content $m9 -Raw } else { '' }
+Check ($ec -eq 0 -and $m9t.TrimStart().StartsWith('{')) "M9 all-mode JSON unaffected by display work"
+
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
 exit 0

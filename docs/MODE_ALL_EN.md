@@ -120,18 +120,18 @@ All rejections happen before any thread starts, print to stderr and exit 2 with 
 
 ## Output
 
-Human table (default), one row per format, then the wall clock:
+Human table (default), one row per format, closed by a `total` row and a wall-clock footnote:
 
 ```
-== -m all 并发遍历 ==
-format                    steps   elapsed_ms  reason                 final_value
------------- ------------------ ------------  ---------------------- ------------------------------
-FP32                       4481        0.547  overflow->inf          337.856895e36
-Dec32[BID]                11279        2.338  overflow->inf          9.834248e+96
-FP4                          16        0.016  identity->stop         1.000000e0
-
-wall 7.227 ms
+== -m all concurrent walk ==
+format     engine                steps  elapsed_ms    steps/s  reason         final_value
+FP32       FK_BIN                  630    1000.926        629  timeout        261.880500e3
+Dec32[BID] FK_DEC                  637    1000.922        636  timeout        300.823100e+3
+total      -                     1,267    1005.865      1.3 K  -              -
+wall 1.006 s · 1,267 steps · 1.00 workers/format · 1 pass(es)
 ```
+
+Step counts are grouped in threes; `elapsed_ms` is the longest chain of that format, `steps/s` is recomputed from that format's steps over its own elapsed time; the totals row sums the formats and reports process wall clock, and the footnote adds the workers/format ratio and pass count. `-q` prints no table at all (`--json` likewise emits no table).
 
 `--json` (machine readable, one line, no table):
 

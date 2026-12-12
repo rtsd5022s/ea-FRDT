@@ -133,9 +133,231 @@ static fw_val start_of(const fw_fmt *f, fw_start_kind sk, double val) {
                 v.lo = (1ULL << 48) - 1;
             }
             return v;
+        case FK_DEC: {
+            /* decimal: value = man x 10^exp, man holds f->sig digits. Max finite is
+               sig nines at emax; min normal is 1 followed by sig-1 zeros at
+               1-emax-(sig-1); min subnormal is a lone 1 at the same exponent. */
+            uint64_t p10 = 1;
+            for (int i = 0; i < f->sig; ++i) p10 *= 10;
+            if (sk == FW_START_MAX_FINITE) {
+                v.man = p10 - 1;
+                v.exp = f->emax - f->sig + 1;
+            } else {
+                v.man = sk == FW_START_SUBNORMAL ? 1 : p10 / 10;
+                v.exp = 1 - f->emax - (f->sig - 1);
+            }
+            return v;
+        }
+        case FK_BIGDEC: {
+            if (sk == FW_START_MAX_FINITE) {
+                for (int i = 0; i < f->sig; ++i) v.coeff[i] = '9';
+                v.coeff[f->sig] = '\0';
+                v.exp = f->emax - f->sig + 1;
+            } else {
+                v.coeff[0] = '1';
+                int n = sk == FW_START_SUBNORMAL ? 1 : f->sig;
+                for (int i = 1; i < n; ++i) v.coeff[i] = '0';
+                v.coeff[n] = '\0';
+                v.exp = 1 - f->emax - (f->sig - 1);
+            }
+            return v;
+        }
+        case FK_DPD: {
+            int n = sk == FW_START_SUBNORMAL ? 1 : f->sig;
+            for (int i = 0; i < n; ++i) v.digits[i] = sk == FW_START_MAX_FINITE ? 9 : (i == 0 ? 1 : 0);
+            v.nd = (uint8_t)n;
+            v.exp = sk == FW_START_MAX_FINITE ? f->emax - f->sig + 1
+                                              : 1 - f->emax - (f->sig - 1);
+            return v;
+        }
         default:
             return fw_val_from_double(f, 1.0, sk, NULL);
     }
+}
+
+/* --------------------------------------------------------- display helpers */
+static const char *kind_name(int kind) {
+    switch (kind) {
+        case FK_BIN: return "FK_BIN";
+        case FK_X87: return "FK_X87";
+        case FK_Q128: return "FK_Q128";
+        case FK_DEC: return "FK_DEC";
+        case FK_BIGDEC: return "FK_BIGDEC";
+        case FK_DPD: return "FK_DPD";
+    }
+    return "?";
+}
+
+static const char *start_kind_name(fw_start_kind sk) {
+    switch (sk) {
+        case FW_START_SUBNORMAL: return "min-subnormal";
+        case FW_START_MIN_NORMAL: return "min-normal";
+        case FW_START_MAX_FINITE: return "max-finite";
+        default: return "default";
+    }
+}
+
+/* 372083.4 -> "372.1 K"; the caller appends the "steps/s" unit. */
+static void rate_str(double v, char *out, size_t cap) {
+    if (v >= 1e9) snprintf(out, cap, "%.2f G", v / 1e9);
+    else if (v >= 1e6) snprintf(out, cap, "%.2f M", v / 1e6);
+    else if (v >= 1e3) snprintf(out, cap, "%.1f K", v / 1e3);
+    else snprintf(out, cap, "%.0f", v);
+}
+
+/* 12.043 -> "12.043 ms"; 1234.5 -> "1.234 s" */
+static void ms_str(double ms, char *out, size_t cap) {
+    if (ms >= 1000.0) snprintf(out, cap, "%.3f s", ms / 1000.0);
+    else snprintf(out, cap, "%.3f ms", ms);
+}
+
+/* "0x7F7FFFFF" for a value, or "" when the format has no bit pattern. */
+static void val_hex_str(const fw_fmt *f, const fw_val *v, char *out, size_t cap) {
+    char bits[192], hex[64];
+    fw_val_bits(f, v, bits, sizeof(bits));
+    if (!bits[0]) {
+        out[0] = '\0';
+        return;
+    }
+    fw_bits_to_hex(bits, hex, sizeof(hex));
+    snprintf(out, cap, "0x%s", hex);
+}
+
+/* Bit-field breakdown, one spelling per engine family. */
+static void layout_str(const fw_fmt *f, char *out, size_t cap) {
+    switch (f->kind) {
+        case FK_BIN:
+            snprintf(out, cap, "1 + %d + %d bits · bias %d", f->E, f->M, f->bias);
+            break;
+        case FK_X87:
+            snprintf(out, cap, "1 + 15 + 63 bits · explicit integer bit");
+            break;
+        case FK_Q128:
+            snprintf(out, cap, "1 + 15 + 112 bits · binary128");
+            break;
+        case FK_DEC:
+        case FK_BIGDEC:
+        case FK_DPD:
+            snprintf(out, cap, "1 + 5 + %d + %d bits · %s", f->exp_bits,
+                     f->bytes * 8 - 6 - f->exp_bits,
+                     f->kind == FK_DPD ? "densely packed" : "BID");
+            break;
+        default:
+            snprintf(out, cap, "%d bits", f->bytes * 8);
+            break;
+    }
+}
+
+/* Significant-bit / decimal-digit budget. */
+static void precision_str(const fw_fmt *f, char *out, size_t cap) {
+    switch (f->kind) {
+        case FK_BIN:
+            snprintf(out, cap, "%d-bit significand · %.2f decimal digits", f->M + 1,
+                     (double)(f->M + 1) * 0.30102999566398120);
+            break;
+        case FK_X87:
+            snprintf(out, cap, "64-bit significand · %.2f decimal digits",
+                     64.0 * 0.30102999566398120);
+            break;
+        case FK_Q128:
+            snprintf(out, cap, "113-bit significand · %.2f decimal digits",
+                     113.0 * 0.30102999566398120);
+            break;
+        default:
+            snprintf(out, cap, "%d decimal digits · emax %d · bias %d", f->sig, f->emax, f->dbias);
+            break;
+    }
+}
+
+/* Startup card: what the engine is about to walk, and with which knobs. */
+static void print_engine_card(const fw_fmt *f, const fw_val *start, const fw_val *fac) {
+    char buf[256], b1[96], b2[96], b3[96];
+    cui_section_bar(fw_tr("引擎 / engine", "engine"));
+
+    snprintf(buf, sizeof(buf), "%s (%s) · %s · %d B/step", f->name, f->tok, kind_name(f->kind),
+             f->bytes);
+    cui_kv("format", buf);
+
+    layout_str(f, buf, sizeof(buf));
+    cui_kv("layout", buf);
+
+    fw_val vmax = start_of(f, FW_START_MAX_FINITE, 1.0);
+    fw_val vmin = start_of(f, FW_START_SUBNORMAL, 1.0);
+    fw_val_render(f, &vmax, FW_DISP_SCI, 6, b1, sizeof(b1));
+    fw_val_render(f, &vmin, FW_DISP_SCI, 6, b2, sizeof(b2));
+    snprintf(buf, sizeof(buf), "max %s · min %s", b1, b2);
+    cui_kv("range", buf);
+
+    precision_str(f, buf, sizeof(buf));
+    cui_kv("precision", buf);
+
+    val_hex_str(f, start, b3, sizeof(b3));
+    fw_val_render(f, start, FW_DISP_ENG, g_opt.digits, b1, sizeof(b1));
+    if (b3[0]) snprintf(buf, sizeof(buf), "%s · %s · %s", start_kind_name(g_opt.start_kind), b1, b3);
+    else snprintf(buf, sizeof(buf), "%s · %s", start_kind_name(g_opt.start_kind), b1);
+    cui_kv("start", buf);
+
+    fw_val_render(f, fac, FW_DISP_ENG, g_opt.digits, b1, sizeof(b1));
+    snprintf(buf, sizeof(buf), "%s (step %s, raw double %g)", b1, fw_step_name(g_opt.step_mode),
+             g_opt.factor);
+    cui_kv("factor", buf);
+
+    char rbuf[32];
+    if (g_opt.refresh_ms > 0) snprintf(rbuf, sizeof(rbuf), "%lld ms", g_opt.refresh_ms);
+    else snprintf(rbuf, sizeof(rbuf), "%s", fw_tr("每步刷新", "every step"));
+    snprintf(buf, sizeof(buf), "timeout %d s · refresh %s · delay %.3f ms%s", (int)g_timeout_sec, rbuf,
+             g_opt.delay_ms, g_sample_window_ms > 0 ? " · sample window on" : "");
+    cui_kv("limits", buf);
+
+    if (g_pin_core >= 0 || g_boost_enabled || g_iron_preset) {
+        snprintf(buf, sizeof(buf), "1%s%s%s", g_pin_core >= 0 ? " · pinned" : "",
+                 g_boost_enabled ? " · boosted" : "", g_iron_preset ? " · iron preset" : "");
+        cui_kv("threads", buf);
+    }
+}
+
+/* Closing card: counters, termination cause, throughput and any dump artefact.
+ * The historical one-line footer stays the last line of human output. */
+static void print_run_summary(const fw_result *r, bool card) {
+    char buf[256], b1[96], b2[96], ssteps[48], grouped[48];
+    double rate;
+
+    fw_u128_to_dec(&r->steps, ssteps, sizeof(ssteps));
+    rate = r->elapsed_ms > 0.0 ? strtod(ssteps, NULL) / (r->elapsed_ms / 1000.0) : 0.0;
+
+    if (card) {
+        cui_section_bar(fw_tr("结果 / summary", "summary"));
+        fw_group_commas(ssteps, grouped, sizeof(grouped));
+        cui_kv("steps", grouped);
+        cui_kv("reason", fw_reason_name(r->reason));
+        if (r->reason == FW_R_FIXED)
+            snprintf(buf, sizeof(buf), "%s  %s", r->cur_value,
+                     fw_tr("（达到 --steps 上限）", "(step cap reached)"));
+        else
+            snprintf(buf, sizeof(buf), "%s", r->cur_value);
+        cui_kv("final", buf);
+
+        ms_str(r->elapsed_ms, b1, sizeof(b1));
+        rate_str(rate, b2, sizeof(b2));
+        snprintf(buf, sizeof(buf), "%s · %s steps/s", b1, b2);
+        cui_kv("wall", buf);
+
+        if (g_sample_window_ms > 0) {
+            rate_str(g_rate_max, b1, sizeof(b1));
+            snprintf(buf, sizeof(buf), "%s steps/s peak · window %lld ms · %d samples", b1,
+                     g_sample_window_ms, g_rate_n);
+            cui_kv("throughput", buf);
+        }
+        if (g_dump_file && g_dump_path) {
+            snprintf(buf, sizeof(buf), "%s · %ld B · %s · %d B/rec", g_dump_path, g_dump_bytes_written,
+                     g_dump_packed ? "packed" : "natural", g_dump_record_size);
+            cui_kv("dump", buf);
+        }
+        if (g_events_file) cui_kv("events", "JSONL trace written");
+    }
+    snprintf(buf, sizeof(buf), fw_tr("总计 %s 步 · %s · 墙钟 %.3f ms", "TOTAL %s steps · %s · wall %.3f ms"),
+             ssteps, fw_reason_name(r->reason), r->elapsed_ms);
+    cui_note(buf);
 }
 
 /* ------------------------------------------------------------------ baseline */
@@ -346,8 +568,8 @@ static void print_help(void) {
     printf("%s\n", fw_tr("17 种浮点格式极限遍历器 · C23 纯整数实现（GCC/Clang）",
                          "17-format extreme walker · C23 pure integer (GCC/Clang)"));
     printf("\n%s\n", fw_tr("用法", "usage"));
-    printf("  float_inf_walk <delay_ms> [-m 格式] [选项]\n");
-    printf("  float_inf_walk --self-test | --pairwise A,B | --probe boundaries | -h\n");
+    printf("  ea-FRDT <delay_ms> [-m 格式] [选项]\n");
+    printf("  ea-FRDT --self-test | --pairwise A,B | --probe boundaries | -h\n");
 
     printf("\n%s\n", fw_tr("格式 (-m/--mode)", "formats (-m/--mode)"));
     printf("  fp4 fp6 fp8[e4m3] fp8-e5m2 f16 bf16 tf32 f32 f64 x87 fp128\n");
@@ -431,8 +653,22 @@ static int run_pairwise(void) {
     }
     cui_section("pairwise");
     cui_table_header();
-    cui_table_row(a, &ra.steps, ra.elapsed_ms, fw_reason_name(ra.reason), ra.cur_value);
-    cui_table_row(b, &rb.steps, rb.elapsed_ms, fw_reason_name(rb.reason), rb.cur_value);
+    char r1[24], r2[24], sb[48];
+    fw_u128_to_dec(&ra.steps, sb, sizeof(sb));
+    rate_str(ra.elapsed_ms > 0.0 ? strtod(sb, NULL) / (ra.elapsed_ms / 1000.0) : 0.0, r1, sizeof(r1));
+    fw_u128_to_dec(&rb.steps, sb, sizeof(sb));
+    rate_str(rb.elapsed_ms > 0.0 ? strtod(sb, NULL) / (rb.elapsed_ms / 1000.0) : 0.0, r2, sizeof(r2));
+    cui_table_row(a, kind_name(fa->kind), &ra.steps, ra.elapsed_ms, r1, fw_reason_name(ra.reason),
+                  ra.cur_value);
+    cui_table_row(b, kind_name(fb->kind), &rb.steps, rb.elapsed_ms, r2, fw_reason_name(rb.reason),
+                  rb.cur_value);
+    double wall = ra.elapsed_ms > rb.elapsed_ms ? ra.elapsed_ms : rb.elapsed_ms;
+    ms_str(wall, r1, sizeof(r1));
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             fw_tr("墙钟 %s · 2 个引擎 · 固定起点 1 · 步进 x1.02", "wall %s · 2 engines · start 1 · step x1.02"),
+             r1);
+    cui_note(msg);
     cui_note(match ? fw_tr("结论：MATCH（步数与退出原因一致）", "verdict: MATCH")
                    : fw_tr("结论：DIFF（步数或退出原因不同）", "verdict: DIFF"));
     return 0;
@@ -491,20 +727,27 @@ static int run_probe(void) {
         return 0;
     }
     cui_section(fw_tr("probe · boundaries", "probe · boundaries"));
-    printf("%-10s %-12s %8s  %-14s %10s\n", "format", "boundary", "steps", "reason", "elapsed_ms");
+    printf("%s%-10s %-10s %-12s %10s %9s %-14s %s%s\n", "\033[1m", "format", "engine", "boundary",
+           "steps", "rate", "reason", "final_value", "\033[0m");
     idx = 0;
     double total = 0.0;
     for (size_t i = 0; i < sizeof(ftoks) / sizeof(ftoks[0]); ++i) {
         for (int b = 0; b < 4; ++b, ++idx) {
-            char s[40];
+            char s[40], rs[24];
             fw_u128_to_dec(&cells[idx].steps, s, sizeof(s));
             total += cells[idx].elapsed_ms;
-            printf("%-10s %-12s %8s  %-14s %10.2f\n", ftoks[i], btags[b], s,
-                   fw_reason_token(cells[idx].reason), cells[idx].elapsed_ms);
+            rate_str(cells[idx].elapsed_ms > 0.0 ? strtod(s, NULL) / (cells[idx].elapsed_ms / 1000.0) : 0.0,
+                     rs, sizeof(rs));
+            const fw_fmt *pf = fw_fmt_by_token(ftoks[i]);
+            printf("%-11s %-10s %-12s %10s %9s %-14s %s\n", ftoks[i],
+                   pf ? kind_name(pf->kind) : "?", btags[b], s, rs,
+                   fw_reason_token(cells[idx].reason), cells[idx].cur_value);
         }
     }
     cui_note(fw_tr("每格固定 32 步，独立模式", "fixed 32 steps per cell, standalone"));
-    printf("total %.2f ms\n", total);
+    char ts[24];
+    ms_str(total, ts, sizeof(ts));
+    printf("total %s · 32 cells · 8 formats x 4 boundaries\n", ts);
     free(cells);
     return 0;
 }
@@ -772,12 +1015,37 @@ static int run_all(void) {
         sb_free(&sb);
     } else {
         if (!g_opt.quiet) {
+            char s1[256], s2[192];
+            snprintf(s1, sizeof(s1), "%s · %s", FW_CC_NAME, fw_cpu_brand());
+            snprintf(s2, sizeof(s2), fw_tr("%d 种格式 · %d worker · %s", "%d formats · %d workers · %s"),
+                     n, nthreads,
+                     g_opt.only_csv && *g_opt.only_csv ? fw_tr("--only 子集", "--only subset")
+                                                       : fw_tr("默认链", "default chain"));
+            cui_banner(s1, s2);
             cui_section(fw_tr("-m all 并发遍历", "-m all concurrent walk"));
             cui_table_header();
-            for (int i = 0; i < n; ++i)
-                cui_table_row(agg[i].name, &agg[i].steps, agg[i].elapsed_ms,
-                              fw_reason_name(agg[i].reason), agg[i].cur_value);
-            printf("\nwall %.3f ms\n", wall);
+            fw_u128 total_steps;
+            fw_u128_zero(&total_steps);
+            for (int i = 0; i < n; ++i) {
+                char sb[48], rs[24];
+                fw_u128_to_dec(&agg[i].steps, sb, sizeof(sb));
+                rate_str(agg[i].elapsed_ms > 0.0 ? strtod(sb, NULL) / (agg[i].elapsed_ms / 1000.0) : 0.0,
+                         rs, sizeof(rs));
+                const fw_fmt *af = fw_fmt_by_id(ids[i]);
+                cui_table_row(agg[i].name, af ? kind_name(af->kind) : "?", &agg[i].steps,
+                              agg[i].elapsed_ms, rs, fw_reason_name(agg[i].reason), agg[i].cur_value);
+                fw_u128_add(&total_steps, &agg[i].steps);
+            }
+            char stot_raw[48], stot[64], rtot[24], wt[24];
+            fw_u128_to_dec(&total_steps, stot_raw, sizeof(stot_raw));
+            fw_group_commas(stot_raw, stot, sizeof(stot));
+            double overall = wall > 0.0 ? strtod(stot_raw, NULL) / (wall / 1000.0) : 0.0;
+            rate_str(overall, rtot, sizeof(rtot));
+            cui_table_total(stot, wall, rtot);
+            ms_str(wall, wt, sizeof(wt));
+            snprintf(s1, sizeof(s1), fw_tr("墙钟 %s · 合计 %s 步 · %.2f worker/格式 · 循环 %d 轮", "wall %s · %s steps · %.2f workers/format · %d pass(es)"),
+                     wt, stot, n > 0 ? (double)nthreads / (double)n : 0.0, passes);
+            cui_note(s1);
         }
     }
     free(threads);
@@ -1265,20 +1533,23 @@ int main(int argc, char **argv) {
     g_single_summary = true;
     bool live = !(g_opt.quiet || g_json || g_dump_file || g_events_file);
 
-    if (live) cui_banner();
+    if (live) {
+        char s1[256], s2[192];
+        snprintf(s1, sizeof(s1), "%s · %s", FW_CC_NAME, fw_cpu_brand());
+        snprintf(s2, sizeof(s2), fw_tr("%d 逻辑 / %d 物理线程 · %s", "%d logical / %d physical threads · %s"),
+                 fw_logical_cores(), fw_physical_cores(),
+                 fw_hires_timer_effective() ? fw_tr("高精度计时器", "high-resolution timer")
+                                            : fw_tr("墙钟计时", "wall clock"));
+        cui_banner(s1, s2);
+        print_engine_card(f, &start, &fac);
+    }
     fw_result r;
     fw_walk_format(f, &start, &fac, g_opt.step_mode, g_opt.delay_ms, g_opt.refresh_ms,
                    g_opt.show_bits, g_opt.disp_fmt, g_opt.digits, &r, live);
     g_result = r;
     fw_rate_finish();
     if (!g_json) {
-        char ssteps[48];
-        char smsg[192];
-        fw_u128_to_dec(&r.steps, ssteps, sizeof(ssteps));
-        snprintf(smsg, sizeof(smsg),
-                 fw_tr("总计 %s 步 · %s · 墙钟 %.3f ms", "TOTAL %s steps · %s · wall %.3f ms"),
-                 ssteps, fw_reason_name(r.reason), r.elapsed_ms);
-        cui_note(smsg);
+        print_run_summary(&r, live);
         if (g_sample_window_ms > 0)
             printf("rate min/avg/p95/max = %.1f / %.1f / %.1f / %.1f steps/s\n", g_rate_min, g_rate_avg,
                    g_rate_p95, g_rate_max);
