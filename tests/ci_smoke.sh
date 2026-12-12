@@ -122,14 +122,14 @@ if command -v pkg-config >/dev/null 2>&1; then
 else
     echo "  (pkg-config not installed; .pc check skipped)"
 fi
-# MSYS rewrites argument values that look like paths before exec, which would
-# turn "D:/a/x" into "/d/a/ea-FRDT/ea-FRDT/D:/a/x". Hand CMake native paths and
-# switch that rewrite off for this one configure.
+# MSYS rewrites argument values that look like paths before exec, which turns
+# "-DCMAKE_PREFIX_PATH=D:/a/x" into "/d/a/x/D:/a/x". Pass the install prefix in
+# the environment instead: env values are never rewritten, and CMake reads
+# CMAKE_PREFIX_PATH from there.
 if command -v cygpath >/dev/null 2>&1; then
-    MSYS2_ARG_CONV_EXCL='*' cmake -S "$(cygpath -m "$ROOT")/examples" \
-          -B "$(cygpath -m "$BUILD_EX")" "${GENARG[@]}" \
-          -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" \
-          -DCMAKE_PREFIX_PATH="$(cygpath -m "$PREFIX")" >"$TMP/examples.log" 2>&1 \
+    CMAKE_PREFIX_PATH="$(cygpath -m "$PREFIX")" \
+        cmake -S "$ROOT/examples" -B "$BUILD_EX" "${GENARG[@]}" \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" >"$TMP/examples.log" 2>&1 \
         || { tail -40 "$TMP/examples.log"; fail "external consumer configure"; }
 else
     cmake -S "$ROOT/examples" -B "$BUILD_EX" "${GENARG[@]}" \
