@@ -79,6 +79,31 @@ void cui_table_total(const char *steps, double ms, const char *rate) {
            "-", "-", C_RST);
 }
 
+/* One formatting source for "value  bits": used verbatim by the ALL-mode live
+ * block and mirrored by cui_live_line so the two can never drift apart. */
+void cui_value_bits_text(const fw_fmt *f, const fw_val *v, fw_show_bits bits, fw_disp_fmt df,
+                         int digits, char *out, size_t cap) {
+    char val[160], b[160], hx[64];
+    fw_val_render(f, v, df, digits, val, sizeof(val));
+    if (strlen(val) > 34) {
+        val[31] = '.';
+        val[32] = '.';
+        val[33] = '.';
+        val[34] = '\0';
+    }
+    if (bits == FW_BITS_OFF) {
+        snprintf(out, cap, "%s", val);
+        return;
+    }
+    fw_val_bits(f, v, b, sizeof(b));
+    if (bits == FW_BITS_HEX) {
+        fw_bits_to_hex(b, hx, sizeof(hx));
+        snprintf(out, cap, "%s  0x%s", val, hx);
+    } else {
+        snprintf(out, cap, "%s  %s", val, b);
+    }
+}
+
 /* Live line: counters (with the --steps budget when one is in force), current
  * value, optional bit pattern, elapsed time, throughput and percent done. */
 void cui_live_line(const fw_fmt *f, const fw_val *v, const fw_u128 *steps, const fw_u128 *total,

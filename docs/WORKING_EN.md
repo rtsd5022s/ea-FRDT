@@ -133,11 +133,11 @@ Inside the walk there is a `2^120` step ceiling (`FW_SAFETY_BITS`) that no reali
 
 Every user-visible string goes through `fw_tr("中文", "English")`, selected by the global `g_lang` (`zh` default, `-lang en`). ANSI constants are plain string macros (`C_RST`, `C_BOLD`, `C_DIM`, `C_CYAN`, `C_GREEN`, `C_YELLOW`, `C_RED`, `C_MAGENTA`) defined where they are used (`src/fw_cui.c`, `src/fw_walk.c`); on Windows `fw_console_init` sets code page 65001 and enables `ENABLE_VIRTUAL_TERMINAL_PROCESSING`, so the same escape sequences work in cmd, PowerShell and Windows Terminal.
 
-The presentation layer is one module (`fw_cui.c`): banner, section rules, key/value lines, table header/row, the live line, and the `[ERR]` / `[!!!]` stderr prefixes. No engine prints anything itself.
+The presentation layer is one module (`fw_cui.c`): banner, section rules, key/value lines, table header/row, the live line and the value text of the concurrent live block, plus the `[ERR]` / `[!!!]` stderr prefixes. No engine prints anything itself. The `-m all` block is rendered by the main thread alone: each worker only publishes its step count, elapsed time and rendered value into its own `fw_progress` slot (`seq` guards the value text, `fw_progress_read()` reads it consistently), and the main thread takes a snapshot every `-r` ms and redraws, so workers never interleave `printf` and no logging lock is needed.
 
 ## 10. Verification
 
 - `ea-FRDT 0 --self-test` — 1017 checks: DPD triplet round-trip, u128/u256 arithmetic, pack/unpack widths, render smoke tests.
-- `tests/run_tests.ps1` — endian and raw dump checks, 77 CLI contract assertions, dump parity against the retired C++ binary (16/17 byte-identical), exact-model oracles for fp128 and dec128, and a packaging round trip that installs the library and builds an external consumer.
+- `tests/run_tests.ps1` — endian and raw dump checks, 95 CLI contract assertions (step 6 calls `tests/verify_cli_contract.ps1`), dump parity against the retired C++ binary (16/17 byte-identical), exact-model oracles for fp128 and dec128, and a packaging round trip that installs the library and builds an external consumer.
 - `tests/run_format_matrix.ps1` — all 17 formats plus the pairwise/probe modes.
 - `build-c23cmake/test_capi.exe` — the C ABI library, including concurrent callers.

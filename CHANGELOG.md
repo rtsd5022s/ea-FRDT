@@ -52,6 +52,16 @@ pkg-config output valid.
   column, a `total` row and a wall-clock/aggregate-rate footnote; `--pairwise` and
   `--probe boundaries` use the same column shape. `-q`, `--json`, `--dump` and
   `--dump-events` keep the terse output.
+- **`-m all` live block.** On a terminal the concurrent run now draws one line per format
+  (grouped step total across that format's workers, current value with the bit pattern under
+  `--showbits`, longest-chain elapsed, steps/s, plus `elapsed / cap  percent` when `-t` is set)
+  and redraws it in place every `--refresh` ms (1000 by default) using ANSI cursor-up, then
+  erases the block and writes the table where it stood. `_Atomic` counters plus a seqlock-guarded
+  value snapshot were added to `fw_progress` (`fw_progress_read`), published from
+  `fw_walk_format_prog`; only the main thread renders, so no worker ever touches stdout. With
+  stdout redirected the block stays off, the notice says so, and no cursor control bytes appear.
+  `tests/verify_cli_contract.ps1` section M gained 5 checks (95 total) covering the live line,
+  its value, the surviving table, and the redirected path.
 - **`-m all` announces itself before working.** The banner, section header and column
   header now print before the first thread starts, with a `started N workers; this mode has
   no live line` note; previously every line was emitted after the last join, so a chain with

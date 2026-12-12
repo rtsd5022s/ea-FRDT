@@ -77,6 +77,50 @@ static double wall_cap_seconds(void) {
 void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_step_mode sm,
                     double delay_ms, int64_t refresh_ms, fw_show_bits bits, fw_disp_fmt df,
                     int digits, fw_result *out, bool live) {
+    fw_walk_format_prog(f, start, fac, sm, delay_ms, refresh_ms, bits, df, digits, out, live, NULL);
+}
+
+void fw_progress_read(const fw_progress *p, uint64_t *steps, uint64_t *elapsed_us, char *value,
+                      size_t cap) {
+    for (int tries = 0; tries < 64; ++tries) {
+        uint64_t s1 = atomic_load(&p->seq);
+        if (s1 & 1u) continue;
+        atomic_thread_fence(memory_order_acquire);
+        uint64_t st = atomic_load(&p->steps);
+        uint64_t us = atomic_load(&p->elapsed_us);
+        if (cap > 0) {
+            size_t i = 0;
+            for (; i + 1 < sizeof(p->value) && i + 1 < cap && p->value[i]; ++i) value[i] = p->value[i];
+            value[i] = '\0';
+        }
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load(&p->seq) == s1) {
+            if (steps) *steps = st;
+            if (elapsed_us) *elapsed_us = us;
+            return;
+        }
+    }
+    if (steps) *steps = atomic_load(&p->steps);
+    if (elapsed_us) *elapsed_us = atomic_load(&p->elapsed_us);
+    if (cap > 0) value[0] = '\0';
+}
+
+/* Publish one snapshot: counter, elapsed time and the rendered value text.
+ * `text` may be NULL to keep the previous text. */
+static void prog_publish(fw_progress *p, const fw_u128 *steps, double elapsed, const char *text) {
+    uint64_t s = atomic_load(&p->seq);
+    atomic_store(&p->seq, s + 1u);
+    atomic_thread_fence(memory_order_release);
+    if (text) snprintf(p->value, sizeof(p->value), "%s", text);
+    atomic_store(&p->steps, steps->w[0]);
+    atomic_store(&p->elapsed_us, (uint64_t)(elapsed * 1000.0));
+    atomic_thread_fence(memory_order_release);
+    atomic_store(&p->seq, s + 2u);
+}
+
+void fw_walk_format_prog(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_step_mode sm,
+                         double delay_ms, int64_t refresh_ms, fw_show_bits bits, fw_disp_fmt df,
+                         int digits, fw_result *out, bool live, fw_progress *prog) {
     fw_val cur = *start;
     fw_u128 steps;
     fw_u128_zero(&steps);
@@ -94,6 +138,10 @@ void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_
 
     memset(out, 0, sizeof(*out));
     snprintf(out->name, sizeof(out->name), "%s", f->name);
+    if (prog) {
+        atomic_store(&prog->steps, 0);
+        atomic_store(&prog->elapsed_us, 0);
+    }
 
     if (live)
         cui_live_line(f, &cur, &steps, fw_u128_is_zero(&g_fixed_steps) ? NULL : &g_fixed_steps, 0.0,
@@ -101,6 +149,11 @@ void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_
 
     render_value(f, &cur, df, digits, val, sizeof(val));
     emit_event("start", &steps, 0.0, val, -1);
+    if (prog) {
+        char snap[120];
+        cui_value_bits_text(f, &cur, bits, df, digits, snap, sizeof(snap));
+        prog_publish(prog, &steps, 0.0, snap);
+    }
 
     for (;;) {
         fw_val nxt = fw_val_step(f, cur, *fac, sm, g_json_factor);
@@ -173,6 +226,11 @@ void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_
             g_result.cur_steps = steps;
             g_result.cur_elapsed_ms = elapsed;
         }
+        if (prog && (delay_ms > 0.0 || (steps.w[0] & (FW_SLOW_UPDATE - 1)) == 0)) {
+            char snap[120];
+            cui_value_bits_text(f, &cur, bits, df, digits, snap, sizeof(snap));
+            prog_publish(prog, &steps, elapsed, snap);
+        }
 
         if (cap_s > 0.0 && elapsed >= cap_s * 1000.0) {
             reason = FW_R_TIMEOUT;
@@ -197,6 +255,11 @@ void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_
     out->cur_steps = steps;
     out->cur_elapsed_ms = elapsed;
     out->done = true;
+    if (prog) {
+        char snap[120];
+        cui_value_bits_text(f, &cur, bits, df, digits, snap, sizeof(snap));
+        prog_publish(prog, &steps, elapsed, snap);
+    }
 
     if (live) {
         cui_live_line(f, &cur, &steps, fw_u128_is_zero(&g_fixed_steps) ? NULL : &g_fixed_steps,

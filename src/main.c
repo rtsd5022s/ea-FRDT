@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -588,11 +589,14 @@ static void print_help(void) {
     printf("  -lang zh|en   -h/--help   --self-test\n");
 
     printf("\n%s\n", fw_tr("示例", "examples"));
-    printf("  float_inf_walk 0 -m f32\n");
-    printf("  float_inf_walk 0 -m all --only f32,dec32 -j 1,3 -q\n");
-    printf("  float_inf_walk 0 -m f32 --json\n");
-    printf("  float_inf_walk 0 -m f64 --dump walk.bin\n");
-    printf("  float_inf_walk --self-test\n");
+    printf("  ea-FRDT 0 -m f32\n");
+    printf("  ea-FRDT 0 -m all --only f32,dec32 -j 1,3    # 终端里逐格式实时刷新\n");
+    printf("  ea-FRDT 0 -m all --refresh 250             # 实时块刷新间隔\n");
+    printf("  ea-FRDT 0 -m f32 --json\n");
+    printf("  ea-FRDT 0 -m f64 --dump walk.bin\n");
+    printf("  ea-FRDT --self-test\n");
+    printf("%s\n", fw_tr("  （-m all 的实时块只在 stdout 是终端时启用；重定向时为表头先打、结束后补行）",
+                         "  (the -m all live block needs a terminal on stdout; when redirected the header prints first and rows follow at the end)"));
 }
 
 /* ----------------------------------------------------------------- pairwise */
@@ -762,12 +766,15 @@ typedef struct {
     bool live;
     int slot; /* index of the format row this worker feeds */
     fw_result res;
+    fw_progress *prog;        /* published counters, NULL when nobody renders */
+    _Atomic int *running;     /* decremented once the walk returns */
 } worker_arg;
 
 static void worker_main(void *p) {
     worker_arg *w = (worker_arg *)p;
-    fw_walk_format(w->f, &w->start, &w->fac, w->sm, w->delay_ms, 0, FW_BITS_OFF, FW_DISP_ENG, 6,
-                   &w->res, w->live);
+    fw_walk_format_prog(w->f, &w->start, &w->fac, w->sm, w->delay_ms, 0, FW_BITS_OFF, FW_DISP_ENG,
+                        6, &w->res, w->live, w->prog);
+    if (w->running) atomic_fetch_sub(w->running, 1);
 }
 
 static int parse_jobs(const char *spec, int hw, int *out, int cap) {
@@ -820,6 +827,56 @@ static int build_only_chain(const char *csv, int *ids, int cap) {
         p = c + 1;
     }
     return n;
+}
+
+/* -m all has no per-step monitor: each worker publishes atomics and this
+ * renderer, owned by the main thread, repaints one line per format. Cursor-up
+ * escapes are used only on a real console (see fw_stdout_is_tty). */
+static void all_live_frame(const int *ids, const int *off, const int *per, int n,
+                           const fw_progress *prog, double timeout_s, int *drawn) {
+    if (*drawn > 0) printf("\033[%dA", *drawn);
+    for (int i = 0; i < n; ++i) {
+        uint64_t steps = 0, us = 0;
+        char text[120];
+        for (int k = 0; k < per[i]; ++k) {
+            int t = off[i] + k;
+            uint64_t s1 = 0, e1 = 0;
+            fw_progress_read(&prog[t], &s1, &e1, text, sizeof(text));
+            steps += s1;
+            if (e1 > us) us = e1;
+        }
+        char raw[48], grouped[64], rate[24], ts[24], tail[96];
+        snprintf(raw, sizeof(raw), "%llu", (unsigned long long)steps);
+        fw_group_commas(raw, grouped, sizeof(grouped));
+        double el = (double)us / 1000.0;
+        rate_str(el > 0.0 ? (double)steps / (el / 1000.0) : 0.0, rate, sizeof(rate));
+        ms_str(el, ts, sizeof(ts));
+        if (timeout_s > 0.0) {
+            char tlim[24];
+            int p = (int)(el / (timeout_s * 1000.0) * 100.0 + 0.5);
+            if (p > 100) p = 100;
+            ms_str(timeout_s * 1000.0, tlim, sizeof(tlim));
+            snprintf(tail, sizeof(tail), "%s / %s  %3d%%", ts, tlim, p);
+        } else {
+            snprintf(tail, sizeof(tail), "%s", ts);
+        }
+        const fw_fmt *f = fw_fmt_by_id(ids[i]);
+        printf("\r\033[K\033[2m[%16s]\033[0m \033[1m%-11s\033[0m = %-26s \033[2m%s\033[0m  "
+               "\033[32m%9s\033[0m steps/s\n",
+               grouped, f ? f->name : "?", text[0] ? text : "-", tail, rate);
+        *drawn = i + 1;
+    }
+    fflush(stdout);
+}
+
+/* Erase the live block and leave the cursor on its first line, so the final
+ * table is written exactly where the block was. */
+static void all_live_clear(int drawn) {
+    if (drawn <= 0) return;
+    printf("\033[%dA", drawn);
+    for (int i = 0; i < drawn; ++i) printf("\r\033[K\n");
+    printf("\033[%dA", drawn);
+    fflush(stdout);
 }
 
 static int run_all(void) {
@@ -908,11 +965,21 @@ static int run_all(void) {
     worker_arg *args = (worker_arg *)calloc((size_t)nthreads, sizeof(worker_arg));
     fw_thread **threads = (fw_thread **)calloc((size_t)nthreads, sizeof(fw_thread *));
     fw_result *agg = (fw_result *)calloc((size_t)n, sizeof(fw_result));
-    if (!args || !threads || !agg) {
+    fw_progress *prog = (fw_progress *)calloc((size_t)nthreads, sizeof(fw_progress));
+    if (!args || !threads || !agg || !prog) {
         free(args);
         free(threads);
         free(agg);
+        free(prog);
         return 1;
+    }
+    int off[32];
+    {
+        int acc = 0;
+        for (int i = 0; i < n; ++i) {
+            off[i] = acc;
+            acc += per[i];
+        }
     }
 
     /* ALL mode has no single owner of the progress register: every worker keeps its
@@ -927,6 +994,7 @@ static int run_all(void) {
         free(args);
         free(threads);
         free(agg);
+        free(prog);
         return 2;
     }
     int passes = g_opt.loop_count > 1 ? g_opt.loop_count : 1;
@@ -942,6 +1010,12 @@ static int run_all(void) {
        so a slow chain (delay_ms) would otherwise leave the terminal blank for
        minutes and look like a dead process. */
     bool human = !g_json && !g_opt.quiet;
+    const char *live_env = getenv("EAFRDT_LIVE");
+    bool live_ui = human && (live_env ? atoi(live_env) != 0 : fw_stdout_is_tty());
+    /* -r 0 means "every step" in single mode, which has no meaning for a block
+       that redraws N lines; fall back to 1 s and say so. */
+    long long live_ms = g_opt.refresh_ms > 0 ? g_opt.refresh_ms : 1000;
+    int drawn = 0;
     if (human) {
         char s1[256], s2[256];
         snprintf(s1, sizeof(s1), "%s · %s", FW_CC_NAME, fw_cpu_brand());
@@ -954,18 +1028,27 @@ static int run_all(void) {
                  g_opt.delay_ms, (int)g_timeout_sec, start_kind_name(g_opt.start_kind));
         cui_banner(s1, s2);
         cui_section(fw_tr("-m all 并发遍历", "-m all concurrent walk"));
-        cui_table_header();
-        snprintf(s1, sizeof(s1),
-                 fw_tr("已启动 %d 个 worker；本模式没有实时行，各行在全部遍历结束后一次打印",
-                       "started %d workers; this mode has no live line, rows print when all walks finish"),
-                 nthreads);
+        if (!live_ui) cui_table_header();
+        if (live_ui) {
+            snprintf(s1, sizeof(s1),
+                     fw_tr("已启动 %d 个 worker；实时块每 %lld ms 刷新一次",
+                           "started %d workers; the live block refreshes every %lld ms"),
+                     nthreads, live_ms);
+        } else {
+            snprintf(s1, sizeof(s1),
+                     fw_tr("已启动 %d 个 worker；stdout 不是终端，实时块关闭，结果在结束后一次打印",
+                           "started %d workers; stdout is not a terminal, live block off, rows print at the end"),
+                     nthreads);
+        }
         cui_note(s1);
         fflush(stdout);
     }
 
     double t0 = fw_now_ms();
+    _Atomic int running = 0;
     for (int pass = 0; pass < passes; ++pass) {
         int t = 0;
+        atomic_store(&running, 0);
         for (int i = 0; i < n; ++i) {
             const fw_fmt *f = fw_fmt_by_id(ids[i]);
             if (!f) continue;
@@ -980,8 +1063,21 @@ static int run_all(void) {
                 args[t].delay_ms = g_opt.delay_ms;
                 args[t].live = false;
                 args[t].slot = i;
+                args[t].prog = live_ui ? &prog[t] : NULL;
+                args[t].running = live_ui ? &running : NULL;
+                if (live_ui) atomic_fetch_add(&running, 1);
                 threads[t] = fw_thread_start(worker_main, &args[t]);
+                /* A thread that never started must not leave the counter up, or the
+                   render loop below would wait for it forever. */
+                if (!threads[t] && live_ui) atomic_fetch_sub(&running, 1);
                 ++t;
+            }
+        }
+        if (live_ui) {
+            double interval = (double)live_ms;
+            while (atomic_load(&running) > 0) {
+                all_live_frame(ids, off, per, n, prog, (double)g_timeout_sec, &drawn);
+                fw_sleep_ms(interval);
             }
         }
         for (int k = 0; k < t; ++k) {
@@ -997,6 +1093,7 @@ static int run_all(void) {
         }
     }
     double wall = fw_now_ms() - t0;
+    if (live_ui) all_live_clear(drawn);
 
     for (int i = 0; i < n; ++i) {
         if (bestk[i] < 0) continue;
@@ -1041,6 +1138,7 @@ static int run_all(void) {
     } else {
         if (human) {
             char s1[256];
+            if (live_ui) cui_table_header();
             fw_u128 total_steps;
             fw_u128_zero(&total_steps);
             for (int i = 0; i < n; ++i) {
@@ -1068,6 +1166,7 @@ static int run_all(void) {
     free(threads);
     free(args);
     free(agg);
+    free(prog);
     return 0;
 }
 

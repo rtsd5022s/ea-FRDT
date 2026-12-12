@@ -117,8 +117,8 @@ clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-stat
 # dump every step (single format); 256-byte schema v2 header (header+payload dual CRC-32, explicit length/geometry) + payload
 ./ea-FRDT 0 -m f64 --dump walk.bin
 
-# default chain concurrently; -j uses 0-based core ids, here cores 0..3
-./ea-FRDT 0 -m all -j 0-3
+# default chain concurrently; -j 3 = 3 workers for the first chain format (no pinning)
+./ea-FRDT 0 -m all -j 3
 ```
 
 ## Supported formats
@@ -181,7 +181,7 @@ The default `-m all` chain has 13 of 17 formats: DPD32/64/128 and Dec128 are exc
 
 | Flag | Meaning |
 |---|---|
-| `-m all` | Concurrent mode; each worker runs the full chain independently. |
+| `-m all` | Concurrent mode; each worker runs the full chain independently. On a terminal a live block (per format: steps, current value, elapsed, steps/s) is redrawn in place and replaced by the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
 | `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; no pinning (`--pin`, single format, pins). |
 | `--only <formats>` / `--modes <formats>` | Subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Seconds; `0` = until termination (default). |

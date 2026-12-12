@@ -243,6 +243,28 @@ $m10t = if (Test-Path $m10) { Get-Content $m10 -Raw } else { '' }
 Check ($ec -eq 0 -and $m10t.Contains('engine') -and $m10t.Contains('total')) "M10 all-mode human table prints header and totals"
 Check ($m10t -match 'worker') "M11 all-mode announces its worker count up front"
 
+# M12-M14: the all-mode live block. EAFRDT_LIVE forces the TTY path on for a
+# redirected run (the only way a script can observe the block), and forcing it
+# off reproduces what a pipe sees.
+$m12 = Join-Path $TmpDir 'm12.out'
+$env:EAFRDT_LIVE = '1'
+$ec = Invoke-Cli @('20','-m','all','--only','f16','-j','1','--steps','24','-y','--refresh','100') $m12 (Join-Path $TmpDir 'm12.err')
+$env:EAFRDT_LIVE = $null
+$m12t = if (Test-Path $m12) { Get-Content $m12 -Raw } else { '' }
+$esc = [char]27
+$m12p = $m12t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
+Check ($ec -eq 0 -and $m12p -match '\[\s*\d+\]\s*FP16\s*=') "M12 all-mode live block prints a per-format counter line"
+Check ($m12p -match 'FP16\s+= [0-9]' -and $m12p -match 'steps/s') "M13 live block carries the current value"
+Check ($m12t -match "format\s+engine" -and $m12t -match '(?m)^FP16\s') "M14 final table still prints after the live block"
+
+$m15 = Join-Path $TmpDir 'm15.out'
+$env:EAFRDT_LIVE = '0'
+$ec = Invoke-Cli @('0','-m','all','--only','f16','-j','1','--steps','24','-y','--refresh','100') $m15 (Join-Path $TmpDir 'm15.err')
+$env:EAFRDT_LIVE = $null
+$m15t = if (Test-Path $m15) { Get-Content $m15 -Raw } else { '' }
+Check ($ec -eq 0 -and $m15t.Contains('实时块关闭')) "M15 redirected stdout disables the live block"
+Check (-not $m15t.Contains([char]27 + '[1A')) "M16 redirected stdout emits no cursor-up escape"
+
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
 exit 0

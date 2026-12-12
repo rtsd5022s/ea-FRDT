@@ -133,11 +133,11 @@ typedef struct {
 
 所有用户可见字符串走 `fw_tr("中文", "English")`，由全局 `g_lang` 选择（默认 `zh`，`-lang en` 切换）。ANSI 常量就是普通字符串宏（`C_RST`、`C_BOLD`、`C_DIM`、`C_CYAN`、`C_GREEN`、`C_YELLOW`、`C_RED`、`C_MAGENTA`），定义在使用处（`src/fw_cui.c`、`src/fw_walk.c`）；Windows 下 `fw_console_init` 设代码页 65001 并打开 `ENABLE_VIRTUAL_TERMINAL_PROCESSING`，于是同一套转义序列在 cmd、PowerShell、Windows Terminal 里都能用。
 
-呈现层是一个模块（`fw_cui.c`）：横幅、分节线、键值行、表头/表行、live 行，以及 `[ERR]` / `[!!!]` 两个 stderr 前缀。任何引擎都不自己打印。
+呈现层是一个模块（`fw_cui.c`）：横幅、分节线、键值行、表头/表行、live 行与并发实时块的值文本，以及 `[ERR]` / `[!!!]` 两个 stderr 前缀。任何引擎都不自己打印。`-m all` 的实时块同样只有主线程渲染：worker 只把步数、耗时和当前值文本发布到自己的 `fw_progress` 槽位（`seq` 序号锁保护值文本，`fw_progress_read()` 负责一致读取），主线程按 `-r` 节奏取快照重绘，因此多个 worker 不会把 printf 交错，也无需日志锁。
 
 ## 十、验证
 
 - `ea-FRDT 0 --self-test`——1017 项：DPD 三元组往返、u128/u256 算术、打包/解包宽度、渲染冒烟。
-- `tests/run_tests.ps1`——端序与裸流 dump、77 条 CLI 契约、与退役 C++ 二进制的 dump 对拍（16/17 逐字节一致）、fp128 与 dec128 的精确模型 oracle，以及安装库并构建外部消费者的打包往返。
+- `tests/run_tests.ps1`——端序与裸流 dump、95 条 CLI 契约、与退役 C++ 二进制的 dump 对拍（16/17 逐字节一致）、fp128 与 dec128 的精确模型 oracle，以及安装库并构建外部消费者的打包往返。
 - `tests/run_format_matrix.ps1`——17 种格式加 pairwise/probe 模式。
 - `build-c23cmake/test_capi.exe`——C ABI 库，包含并发调用者。

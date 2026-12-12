@@ -210,6 +210,16 @@ bool fw_stdin_is_tty(void) {
 #endif
 }
 
+/* The live multi-line block needs a real console: cursor-up escapes written to a
+   redirected stdout would corrupt logs, so the renderer checks this first. */
+bool fw_stdout_is_tty(void) {
+#ifdef _WIN32
+    return _isatty(_fileno(stdout)) != 0;
+#else
+    return isatty(STDOUT_FILENO) != 0;
+#endif
+}
+
 int fw_getch(void) {
 #ifdef _WIN32
     return _getch();

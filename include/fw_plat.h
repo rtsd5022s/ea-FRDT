@@ -25,6 +25,8 @@ bool fw_kbhit(void);
 int fw_getch(void);
 /* true when stdin is an interactive terminal (gates must not block scripts) */
 bool fw_stdin_is_tty(void);
+/* true when stdout is a terminal (live multi-line block is console-only) */
+bool fw_stdout_is_tty(void);
 
 /* minimal thread abstraction (Win32 / pthreads) */
 typedef struct fw_thread fw_thread;

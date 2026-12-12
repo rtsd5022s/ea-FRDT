@@ -104,8 +104,8 @@ clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-lib
 # 单格式每步原始字节落盘：256 字节 schema v2 头（头+载荷双 CRC-32、显式长度/记录几何）+ 载荷
 ./ea-FRDT 0 -m f64 --dump walk.bin
 
-# 默认链并发运行；-j 使用 0 起编的逻辑核号，本例绑 0~3 号核
-./ea-FRDT 0 -m all -j 0-3
+# 默认链并发运行；-j 3 = 第 1 种格式 3 个 worker（不绑核）
+./ea-FRDT 0 -m all -j 3
 ```
 
 ## 支持的格式
@@ -168,7 +168,7 @@ clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-lib
 
 | 参数 | 含义 |
 |---|---|
-| `-m all` | 并发模式：每个 worker 独立跑完整链。 |
+| `-m all` | 并发模式：每个 worker 独立跑完整链。stdout 是终端时逐格式打实时块（步数、当前值、耗时、步率），全部结束后擦除并在原位置补表格；stdout 被重定向时实时块关闭，改为表头先打、结束后补行。 |
 | `-j <spec>` / `--jobs <spec>` | 每个链格式的 worker 数，按位置对应：`-j 4` = 第 1 种格式 4 线程、其余 1；`-j 1,2,4` 依次指定；不绑核（绑核用 `--pin`，仅单格式）。 |
 | `--only <formats>` / `--modes <formats>` | `-m all` 的格式子集。 |
 | `-t <s>` / `--timeout <s>` | 超时秒数；`0` = 直到终止（默认）。 |

@@ -133,7 +133,18 @@ wall 1.006 s · 1,267 steps · 1.00 workers/format · 1 pass(es)
 
 Step counts are grouped in threes; `elapsed_ms` is the longest chain of that format, `steps/s` is recomputed from that format's steps over its own elapsed time; the totals row sums the formats and reports process wall clock, and the footnote adds the workers/format ratio and pass count. `-q` prints no table at all (`--json` likewise emits no table).
 
-The banner, the `== -m all concurrent walk ==` header and the table header are printed **before** any thread starts, together with a "started N workers; this mode has no live line" note. Concurrent mode has no per-step monitor, so a large `delay_ms` or a long chain leaves the screen static for minutes; that note is the only sign the process is alive, and rows plus the totals row arrive when every walk finishes.
+The banner and the `== -m all concurrent walk ==` header are printed **before** any thread starts, followed by a "started N workers; the live block refreshes every X ms" note.
+
+When `stdout` is a terminal, a live block takes over immediately: one line per format, redrawn in place with an ANSI cursor-up plus `\r\033[K`, at the `-r/--refresh` cadence (1000 ms by default):
+
+```
+[              15] FP16        = 1.335938e0                 288.378 ms          52 steps/s
+[           2,047] Dec32[BID]  = 300.823100e+3              1.002 s             636 steps/s
+```
+
+The bracket holds that format's step total across all workers (thousands grouping), the value follows `=` (with the bit pattern appended under `--showbits`), then the longest chain's elapsed time and the format's step rate; with `-t/--timeout` a `elapsed / cap  percent` tail is added. The step total is not known in advance, so there is no `done/total` counter and no percent progress like the single-format line has.
+
+When every walk finishes the block is erased and the table is written where it stood (header + rows + totals + footnote). With `stdout` redirected (pipe, file, CI log) the block stays off and the earlier shape applies — header first, rows at the end — announced by a `stdout is not a terminal, live block off` note, and the output carries no cursor control sequences. `-q` drops both the block and the table, as does `--json`.
 
 `--json` (machine readable, one line, no table):
 

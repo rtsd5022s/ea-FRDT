@@ -170,7 +170,7 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 ./ea-FRDT 0 -m f64 --dump walk.bin
 
 # default 13-format chain concurrently; -j gives workers per chain format
-./ea-FRDT 0 -m all -j 0-3
+./ea-FRDT 0 -m all -j 3
 
 # only fp32 and fp64 in all-mode, refresh monitor every 500 ms
 ./ea-FRDT 0 -m all --only fp32,fp64 -r 500
@@ -236,7 +236,7 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 
 | Flag | Meaning |
 |---|---|
-| `-m all` | Concurrent mode: each worker runs the full format chain independently. |
+| `-m all` | Concurrent mode: each worker runs the full format chain independently. On a terminal it shows a live block (one line per format: steps, current value, elapsed, steps/s) and replaces it with the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
 | `-j <spec>` | Workers per chain format, positionally (`-j 4` = 4 for the first format, 1 for the rest). Does not pin. |
 | `--only <formats>` | Comma-separated subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Timeout in seconds. `0` = run to overflow/underflow. |

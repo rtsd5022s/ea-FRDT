@@ -1,5 +1,13 @@
 # GCC 16.2.0 Internal Compiler Error (ICE) Record (EN)
 
+> **Status after the C23 rewrite.** The trigger was `std::vector` inside
+> `include/formats/engine_dpd.h` in the old C++ tree, which now lives under `backup/` and is
+> not compiled. The current pure-C23 tree builds clean with the same toolchain and the same
+> flags — gcc 16.2.0, `-std=c23 -Oz -flto -ffunction-sections -fdata-sections
+> -Wl,--gc-sections -Wl,--strip-all -static`, zero warnings, and the resulting binary passes
+> `--self-test` (1017 checks, 0 fails), verified 2026-10-22. The record is kept because the
+> archived C++ sources still reproduce it.
+
 ## Symptom
 
 When building the minimal static release on MSYS2 ucrt64 with g++ 16.2.0, adding `-flto` crashes the compiler:
@@ -29,13 +37,25 @@ lto-wrapper.exe: fatal error: C:\msys64\ucrt64\bin\g++.exe returned 1 exit statu
 
 ## Reproduction
 
+Against the archived C++ tree (`backup/`, not built by CMake or CI):
+
 ```bash
 g++ -std=c++23 -Oz -flto \
     -ffunction-sections -fdata-sections \
     -Wl,--gc-sections -Wl,--strip-all \
     -static -static-libgcc -static-libstdc++ \
-    -Iinclude \
-    src/float_inf_walk.cpp src/lang.cpp src/format_util.cpp src/drive.cpp src/platform.cpp \
+    -Ibackup/include \
+    backup/src/*.cpp \
+    -lwinmm -o ea-FRDT-gcc.exe
+```
+
+The current C23 tree does not reproduce it; the equivalent command is:
+
+```bash
+gcc -std=c23 -Oz -flto -ffunction-sections -fdata-sections \
+    -Wl,--gc-sections -Wl,--strip-all -static -Iinclude \
+    src/main.c src/fw_num.c src/fw_str.c src/fw_globals.c src/fw_bin.c src/fw_dec.c \
+    src/fw_dpd.c src/fw_fmt.c src/fw_walk.c src/fw_dump.c src/fw_cui.c src/fw_plat.c \
     -lwinmm -o ea-FRDT-gcc.exe
 ```
 

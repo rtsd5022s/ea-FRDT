@@ -8,6 +8,9 @@
 
 #include "fw.h"
 
+#include <stdatomic.h>
+#include <stddef.h>
+
 typedef enum {
     FK_BIN = 0,  /* parameterized binary: fp4, fp6, fp8-e4m3, fp8-e5m2, f16, bf16, tf32, f32, f64 */
     FK_X87,      /* x87 80-bit, explicit integer bit */
@@ -71,9 +74,31 @@ void fw_val_extra(const fw_fmt *f, const fw_val *v, char *out, size_t cap);
 /* serialization: packed record bytes for --dump (natural or tight width). */
 int fw_val_pack(const fw_fmt *f, const fw_val *v, int packed, unsigned char *buf, int cap);
 
+/* Out-of-band progress sink for concurrent mode. Each walk owns one slot; the
+   worker publishes into it and the renderer thread reads it via
+   fw_progress_read(), so workers never print and no lock is needed. `steps`
+   carries the low 64 bits of the counter, which is all a live line shows; the
+   value text is the only non-atomic field and is protected by `seq`. */
+typedef struct {
+    _Atomic uint64_t seq; /* even = stable, odd = a write is in flight */
+    _Atomic uint64_t steps;
+    _Atomic uint64_t elapsed_us;
+    char value[120]; /* current value (+ bits when enabled), guarded by seq */
+} fw_progress;
+
+/* Consistent read of one progress slot; retries while a write is in flight.
+   `value` always ends up NUL-terminated ("" when nothing was published yet). */
+void fw_progress_read(const fw_progress *p, uint64_t *steps, uint64_t *elapsed_us, char *value,
+                      size_t cap);
+
 /* single-format walk; ui==NULL means quiet collection. */
 void fw_walk_format(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_step_mode sm,
                     double delay_ms, int64_t refresh_ms, fw_show_bits bits, fw_disp_fmt df,
                     int digits, fw_result *out, bool live);
+
+/* same walk, additionally publishing counters into `prog` (may be NULL). */
+void fw_walk_format_prog(const fw_fmt *f, const fw_val *start, const fw_val *fac, fw_step_mode sm,
+                         double delay_ms, int64_t refresh_ms, fw_show_bits bits, fw_disp_fmt df,
+                         int digits, fw_result *out, bool live, fw_progress *prog);
 
 #endif /* FW_FMT_H */

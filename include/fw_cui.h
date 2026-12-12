@@ -21,6 +21,10 @@ void cui_table_total(const char *steps, double ms, const char *rate);
 void cui_live_line(const fw_fmt *f, const fw_val *v, const fw_u128 *steps, const fw_u128 *total,
                    double elapsed_ms, fw_show_bits bits, fw_disp_fmt df, int digits, double rate,
                    double progress);
+/* Plain "value  bits" text (no ANSI, no cursor control), shared by the
+   single-format live line and the ALL-mode live block. */
+void cui_value_bits_text(const fw_fmt *f, const fw_val *v, fw_show_bits bits, fw_disp_fmt df,
+                         int digits, char *out, size_t cap);
 void cui_rule(void);
 
 #endif /* FW_CUI_H */
