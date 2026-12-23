@@ -9,7 +9,7 @@
 >
 > **Windows target hard guard:** Every header starts with `#if defined(_WIN32) && !defined(__MINGW32__) #error ...`, which rejects both MSVC cl.exe **and** LLVM's `x86_64-pc-windows-msvc` clang. On Windows the supported builds are MSYS2 **clang64** (target `x86_64-w64-mingw32`, ships lld, supports thin LTO, smaller output) and **ucrt64** (GCC); both run the full CI gate.
 
-**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations, and a multi-threaded stress mode that can pin each worker to a core and burns through the full format chain independently.
+**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations, and a multi-threaded stress mode that pins every worker to a core by default and walks the full format chain one format at a time.
 
 This is not a benchmark that reports GFLOPS. It starts from a value and applies a fixed step (multiply by a factor, multiply by `1 + 1 ULP`, add `1 ULP`, or subtract `1 ULP`), printing each result (or staying silent in quiet mode) until the format can no longer represent the number. The point is to see at which step, with which hex pattern, and after how many operations a given format breaks.
 
@@ -117,7 +117,7 @@ clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-stat
 # dump every step (single format); 256-byte schema v2 header (header+payload dual CRC-32, explicit length/geometry) + payload
 ./ea-FRDT 0 -m f64 --dump walk.bin
 
-# default chain concurrently; -j 3 = 3 workers for the first chain format (no pinning)
+# default chain concurrently; -j 3 = 3 workers for the first chain format (hard-pinned by default)
 ./ea-FRDT 0 -m all -j 3
 ```
 
@@ -182,14 +182,14 @@ The default `-m all` chain has 13 of 17 formats: DPD32/64/128 and Dec128 are exc
 | Flag | Meaning |
 |---|---|
 | `-m all` | Format-serial mode: the chain advances one format at a time, and the next format starts only after every worker of the current one has finished. On a terminal the live block names the current format and draws one line per thread (steps, current value, elapsed, steps/s), then is replaced by the table when all formats end; with stdout redirected the block is off and rows print at the end. |
-| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; no pinning by itself (`--pin` does the pinning; in `-m all` it distributes cores to workers). |
+| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; those workers run in parallel only inside their own format slice, and hard pinning is on by default: worker k of each format is bound to `(base+k) % logical_cores`, base 0 unless `--pin <core>` shifts it. |
 | `--only <formats>` / `--modes <formats>` | Subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Seconds; `0` = until termination (default). |
 | `-l <n>` / `--loop <n>` | `1` default (`0`→1), `-1` infinite, `>1` repeats (cap 1,000,000). |
 | `-r <ms>` / `--refresh <ms>` | Monitor refresh; default `0` (every step), `1000` ms in `-m all`. |
 | `--steps <n>` | Stop after exactly N steps (JSON token `fixed`, terminal/footer text `fixed-steps`; default `0`=off, complementary to wall-clock `-t`); applies to all 17 formats including DPD×3; invalid value exits 2; default behavior unchanged. |
 | `--self-test` | Pure-logic preflight (CRC-32 / DPD round-trip / BID bit-width metadata / hex parse / sanitize); prints `CHECKS=n FAILS=n` and exits without stressing. |
-| `--pin <core>` | Bind threads to cores (default off). Single format: this thread. `-m all`: worker t takes `(core+t) % logical_cores`. Out-of-range → exit 2; a failed bind degrades to unpinned (live block marks it `*`); affinity is restored on exit. |
+| `--pin <core>` | Bind threads to cores. Single format: this thread (off by default). `-m all`: **hard-pinned by default** — worker k of each format uses `(core+k) % logical_cores`, with the base defaulting to 0 and an explicit value only shifting it. Out-of-range → exit 2; a failed bind degrades to unpinned (live block marks it `*`); affinity is restored on exit. |
 | `--boost` | Single format only: raise thread priority (default off); rejected in `-m all` (exit 2); restored on exit; no-op where unsupported. |
 | `--max-seconds <s>` | Wall-clock cap independent of `-t` (default `0`=off); expiry still maps to `timeout` (no new reason enum); invalid value exits 2. |
 | `--preset iron` / `--iron` | Single format only: enables boost; 60 s default cap when `--max-seconds` absent; never auto-pins, no temperature readout/auto-throttle (only a `[iron]` stderr advisory); rejected in `-m all` (exit 2). |
@@ -247,7 +247,7 @@ tests/                 run_tests.ps1 (8 steps) + verify_endian.py / verify_raw.p
 dump_inspect.py        schema v2 validator: header+payload dual CRC-32, size and record-geometry checks, exit codes, legacy tolerance
 ```
 
-Key choices: one tagged union `fw_val` (`kind`/`sign`/`inf`/`exp`/`man`/`lo`/`coeff[40]`/`digits[34]`) carries every format, so dispatch is a `switch` on `kind` with no function pointers per step; parameters are copied by value per worker; worker slots are cache-line aligned to avoid false sharing; `SetThreadAffinityMask`/`pthread_setaffinity_np` with graceful unpinned fallback; no `long double`/`__float128`/libquadmath and no `__int128`; u128/u256 are hand-rolled in `fw_num.c`; DPD keeps decimal digits in a fixed `uint8_t digits[34]` array and runs a real pack→unpack self-check at startup.
+Key choices: one tagged union `fw_val` (`kind`/`sign`/`inf`/`exp`/`man`/`lo`/`coeff[40]`/`digits[34]`) carries every format, so dispatch is a `switch` on `kind` with no function pointers per step; parameters are copied by value per worker; worker slots are cache-line aligned to avoid false sharing; `SetThreadAffinityMask`/`pthread_setaffinity_np` with graceful unpinned fallback (hard pinning on by default in `-m all`); no `long double`/`__float128`/libquadmath and no `__int128`; u128/u256 are hand-rolled in `fw_num.c`; DPD keeps decimal digits in a fixed `uint8_t digits[34]` array and runs a real pack→unpack self-check at startup.
 
 ## Output samples
 

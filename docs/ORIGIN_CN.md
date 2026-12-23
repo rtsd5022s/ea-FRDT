@@ -79,7 +79,7 @@ BID 把系数当二进制整数存。乘法就是普通的二进制整数乘法�
 
 这里有几个关键决策：
 
-**绑核。** C++ 版本把每个 worker 绑到一个逻辑核（Windows 用 `SetThreadAffinityMask` + `THREAD_PRIORITY_TIME_CRITICAL`；Linux 用 `pthread_setaffinity_np` + `CPU_SET`，提权走 best-effort `SCHED_BATCH`/`nice(-5)`）。C23 CLI 保留了这些原语（`fw_set_thread_affinity`、`fw_boost_thread_priority`），暴露为 `--pin` / `--boost` / `--preset iron`。`--pin` 单格式绑本线程，`-m all` 下按 `(base+t) % 逻辑核数` 逐 worker 分核；默认都不绑——一条链的 worker 数往往多于核数，一刀切绑核没有收益，反而让结果依赖机器，所以改成显式开关。`--boost` 仍限单格式：N 个 worker 同时提到实时优先级会把整机 UI 挤掉。
+**绑核。** C++ 版本把每个 worker 绑到一个逻辑核（Windows 用 `SetThreadAffinityMask` + `THREAD_PRIORITY_TIME_CRITICAL`；Linux 用 `pthread_setaffinity_np` + `CPU_SET`，提权走 best-effort `SCHED_BATCH`/`nice(-5)`）。C23 CLI 保留了这些原语（`fw_set_thread_affinity`、`fw_boost_thread_priority`），暴露为 `--pin` / `--boost` / `--preset iron`。`--pin` 单格式绑本线程；`-m all` 从最早的“默认不绑”已改回默认强绑核——每格式第 k 个 worker 钉在 `(base+k) % 逻辑核数`，`base` 默认 0，`--pin <base>` 仅改起点（不绑时线程在核间迁移，实时行核号与步率每秒乱串）。`--boost` 仍限单格式：N 个 worker 同时提到实时优先级会把整机 UI 挤掉。
 
 **缓存行隔离。** C++ 版本把每个 worker 的状态补齐到 64 字节（`alignas(64)`）以避开伪共享。C23 重写后这个需求直接消失了：每个 worker 独占一份只有自己写的 `worker_arg`，没有任何共享计数器，也就没有需要补齐的东西。
 

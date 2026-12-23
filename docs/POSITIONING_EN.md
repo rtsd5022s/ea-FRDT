@@ -47,7 +47,7 @@ Their "fig leaves":
 - Deliberate margin so an hour-long run never triggers protection.
 
 ea-FRDT does none of that:
-- Core-pinned (`--pin`), no hyper-threading free lunch — HT gives only 1.1–1.3× per-core on this workload because we burn scalar ALU, not SIMD pipes.
+- Core-pinned (hard-pinned by default in `-m all`, `--pin` in single format), no hyper-threading free lunch — HT gives only 1.1–1.3× per-core on this workload because we burn scalar ALU, not SIMD pipes.
 - 0ms delay, no idle breathing.
 - Every step is an exact float multiply the compiler cannot optimize away (results are printed, dumped, written).
 - No temperature, no frequency, no GFLOPS — only step counts.

@@ -304,6 +304,18 @@ $m22ms = $sw.ElapsedMilliseconds
 $env:EAFRDT_LIVE = $null
 Check ($ec -eq 0 -and $m22ms -lt 900) "M22 live block does not hold the join for a whole refresh interval (ms=$m22ms)"
 
+# M23-M24: -m all hard-pins every worker by default. Worker k of each format
+# binds to core (base + k) % logical cores with base 0 unless --pin shifts it,
+# and the live block must show the assigned core without a mismatch mark.
+$m23 = Join-Path $TmpDir 'm23.out'
+$env:EAFRDT_LIVE = '1'
+$ec = Invoke-Cli @('0.5','-m','all','--only','f16','-j','2','--steps','100','-y','--refresh','20') $m23 (Join-Path $TmpDir 'm23.err')
+$env:EAFRDT_LIVE = $null
+$m23t = if (Test-Path $m23) { Get-Content $m23 -Raw } else { '' }
+$m23p = $m23t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
+Check ($ec -eq 0 -and $m23p.Contains('强绑核')) "M23 all-mode hard-pins workers by default and announces the mapping"
+Check ($m23p -match 'FP16\s+w1/2\s+c00\s' -and $m23p -match 'FP16\s+w2/2\s+c01\s' -and $m23p -notmatch 'c00\*|c01\*') "M24 pinned worker rows stay on their cores with no mismatch mark"
+
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
 exit 0

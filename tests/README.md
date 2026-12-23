@@ -27,7 +27,7 @@ pwsh tests/run_format_matrix.ps1
 | `verify_raw.py` | 裸流行为：`--dump-raw` 与 `--dump-no-header` 字节等价、无 magic、packed 3B 模数、`-m all` 删除空文件、普通 all 留 256B 空壳，并复用 `dump_inspect.py` 校验 v2/all_v2 | 0 无 FAIL / 1 有 FAIL |
 | `verify_parity.ps1` | 与已退役 C++ 参考二进制（`dist\ea-FRDT.exe`）的差分回归：17 格式全程步数/退出原因/终值三字段逐项对拍；`--steps 200` 的 v2 载荷逐字节比对；tf32 `--dump-packed` 3 B 紧排专项。fp128 载荷另以 `oracle_fp128.py`（112 位二进制精确 RNE）为权威、dec128 以 `oracle_dec128.py`（34 位十进制精确 RNE）为权威做逐条断言；与参考二进制的字节差以 `INFO` 输出精确数值（参考 exe 自身带 u256 carry 缺陷，fp128 偏 1 ulp）；参考二进制缺失时整步 SKIP（退出 0） | 0 无 FAIL / 1 有 FAIL |
 | `ci_smoke.sh` | CI 单片入口（bash，Linux 与 MSYS2 通用）：Release 构建并**对任何 `warning:` 判失败** → `--self-test` → 五类引擎各跑一次单格式 JSON 断言（`c_std`、无 `cpp_std`）→ 三份 v2 dump 过 `dump_inspect.py` 双 CRC/几何 → fp128/dec128 过精确模型 oracle → install + `pkg-config` 版本与可重定位前缀断言 + 外部 consumer + `test_capi` → 1 MiB 体积红线 | 0 全绿 / 1 失败 |
-| `verify_cli_contract.ps1` | CLI 行为契约（A–L 组共 79 项）：退出码守卫、纯 JSON 流、警告路由、underflow 终止值、`0x0B` packed 位、help 漂移守卫，以及 W2 opt-in（`--self-test`/`--steps`/`--pin`/`--dump-events`）与 W3 opt-in（`--max-seconds`/`--preset iron`/`--pairwise`/`--sample-window`/`--probe boundaries`）；由 `run_tests.ps1` 第 6 步调用 | 0 无 FAIL / 1 有 FAIL |
+| `verify_cli_contract.ps1` | CLI 行为契约（A–T 组共 105 项）：退出码守卫、纯 JSON 流、警告路由、underflow 终止值、`0x0B` packed 位、help 漂移守卫，以及 W2 opt-in（`--self-test`/`--steps`/`--pin`/`--dump-events`）与 W3 opt-in（`--max-seconds`/`--preset iron`/`--pairwise`/`--sample-window`/`--probe boundaries`）；由 `run_tests.ps1` 第 6 步调用 | 0 无 FAIL / 1 有 FAIL |
 
 > 裸流（raw）无 `EAFRDT2` magic，`dump_inspect.py` 是 v2 专用严格校验器、对裸流判非 v2（退出码 2）；因此 raw 样本只做几何与别名断言，v2 / all_v2 才交给 `dump_inspect.py`。
 
@@ -63,7 +63,7 @@ pwsh tests/run_format_matrix.ps1
 - `-m all --only dpd32 -y` 的 `[!!!]` critical 警告只出现在 stderr，stdout 保持纯 JSON；
 - packed 活动位：tf32 实际缩宽 → 头 `0x0B=1`，f32 不缩宽 → `0x0B=0`；
 - help 文本漂移守卫：新增开关必须出现在 `--help` 双语输出中；
-- W2 opt-in 默认关闭、不改自然终止基线：`--self-test` 退出 0 且 `FAILS=0`；`--steps 50` 得 `reason=fixed`、`steps=50`、`params.fixed_steps="50"`，非法 `--steps abc` 退出 2；`-m all --pin 0` 退出 2（绑核/提级/事件轨迹仅限单格式）；`--dump-events` 恰产出 `start`、`exit` 两行 JSONL。
+- W2 opt-in 默认关闭、不改自然终止基线：`--self-test` 退出 0 且 `FAILS=0`；`--steps 50` 得 `reason=fixed`、`steps=50`、`params.fixed_steps="50"`，非法 `--steps abc` 退出 2；`-m all --pin 0` 接受（仅改绑核起点，越界 `--pin 999` 退出 2），`-m all --boost`/`--dump-events` 仍退出 2（提级/事件轨迹仅限单格式）；`--dump-events` 恰产出 `start`、`exit` 两行 JSONL。
 - W3 opt-in 默认关闭、不新增退出原因、不改 17 格式步数基线：`--preset iron --steps 30` 得 `reason=fixed`、`steps=30`、`params.preset="iron"`、`params.max_seconds=60`，`[iron]` 说明走 stderr；非法 `--preset`/`--max-seconds` 与 `-m all --preset iron` 退出 2；默认 `preset="default"`、`max_seconds=0`。`--pairwise dec32,dpd32` 输出 `MATCH`，`f32,tf32 --json` 解析得 `mode=pairwise`、`engines=2` 与布尔 `match`；非白名单/单 token/与 `--steps` 组合退出 2。`--sample-window 5 --json` 带 `throughput.window_ms=5` 与 `min/p95` 字段，而默认运行不含 `throughput` 块；非法值退出 2。`--probe boundaries --json` 解析得 `mode=probe`、`target=boundaries`、`cells=32`（8 快格式 × 4 起点）；未知目标或与 `--steps` 组合退出 2。
 
 ## 设计口径（为何不断言固定记录条数）

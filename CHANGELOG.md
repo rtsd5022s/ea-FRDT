@@ -2,6 +2,24 @@
 
 ## Unreleased (main)
 
+### `-m all` hard-pins every worker by default
+
+- **Hard pinning is now the default in `-m all`** instead of an opt-in `--pin`.
+  Worker k of each format (k starting at 0 inside that format) binds to logical
+  core `(base + k) % logical_cores`; `base` is 0 unless `--pin <base>` shifts it
+  (an out-of-range base is still exit 2). With the default one worker per format
+  every format sits on core 0 and the live core column reads `c00` throughout,
+  so the step rate no longer jumps as an unpinned thread migrates between cores.
+  Single-format mode is unchanged (`--pin <core>` still opt-in there).
+- **Fixed phantom `*` marks on the first live frame**: worker progress slots now
+  start with `cpu = -1` (unknown) instead of 0, so a worker that has not yet
+  published a snapshot is not reported as a core-mismatch. The startup note
+  announcing the pin mapping is always printed, e.g. `强绑核：每格式 worker k →
+  逻辑核 (0+k) mod 8，逐线程固定，结束复位`.
+- Contract checks grew to 105: M23 verifies the default pin announcement, M24
+  checks `-j 2` workers stay on `c00`/`c01` with no `*` mark. Docs, help/error
+  wording and `tests/README.md` updated to the new default.
+
 ### `-m all` walks one format at a time
 
 - **Changed the `-m all` scheduling model**: formats now run one after another in
@@ -32,7 +50,8 @@
   the chain binds itself to logical core `(base + t) % logical_cores` and
   `fw_restore_thread_scheduling()` puts the full mask back on exit. An out-of-range
   core is still an error (exit 2). This is a behaviour change: the option used to be
-  single-format only.
+  single-format only. (Superseded above: pinning is now on by default and workers are
+  numbered per format as k.)
 - **POSIX affinity and priority are implemented instead of stubbed.** The C23 port had
   left `fw_set_thread_affinity` returning `false` on non-Windows and
   `fw_boost_thread_priority` empty. They now use `pthread_setaffinity_np` (with a core

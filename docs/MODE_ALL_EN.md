@@ -115,9 +115,9 @@ Anything else — another key, or no key — prints `已取消` / `cancelled` an
 | `--dump-raw` | record widths differ per format; the file is discarded with a note |
 | `-l -1` | no monitor to interrupt |
 
-## Pinning
+## Hard pinning
 
-`--pin <base>` is **per thread** here: worker slot t of the chain (numbered across formats in chain order) binds to logical core `(base + t) % logical_cores`, each worker calling `fw_set_thread_affinity` itself and `fw_restore_thread_scheduling` putting the full mask back on exit. An out-of-range `<base>` is an error (exit 2). Windows uses `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`; a failed bind is not an error — the live block marks that row's core with `*`. Off by default: with one worker per format the whole chain has a single active thread, so pinning buys nothing; turn it on when one format runs several workers, one per core, and you want migration noise out of the timings.
+This mode **hard-pins its threads by default**; it is not an opt-in switch. Worker k of each format (k from 0) binds to logical core `(base + k) % logical_cores`, each worker calling `fw_set_thread_affinity` before its walk and `fw_restore_thread_scheduling` putting the full mask back on exit. `base` defaults to `0` — with the default one worker per format, every format of the chain sits on logical core 0, the core column reads `c00` throughout and the step rate no longer jumps with migration; with `-j 2` workers 1 and 2 sit on `c00` and `c01`, and every format reuses that mapping. `--pin <base>` only shifts the base to the given core (out of range is an error, exit 2). Windows uses `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`; a failed bind is not an error — the live block marks that row's core with `*`. The startup note always prints `hard pinning: worker k of each format -> core (base+k) mod N, fixed per thread, released on exit`.
 
 `--boost` and `--preset iron` stay rejected: N workers all raised to `THREAD_PRIORITY_TIME_CRITICAL` would starve the UI threads of the whole machine, and that is not a risk a bulk flag should take on the user's behalf.
 
@@ -140,7 +140,7 @@ wall 2.005 s · 1,267 steps · 1.00 workers/format · formats serial · 1 pass(e
 
 Step counts are grouped in threes; `elapsed_ms` is the longest chain of that format, `steps/s` is recomputed from that format's steps over its own elapsed time; the totals row sums the formats and reports process wall clock (under format-serial scheduling ≈ the sum of the per-format `elapsed_ms` plus spawn/join overhead), and the footnote adds the workers/format ratio, `formats serial` and pass count. `-q` prints no table at all (`--json` likewise emits no table).
 
-The banner and the `== -m all serial walk ==` header are printed **before** any thread starts, followed by a "formats run one at a time: each format gets its own workers (-j, default 1; N slots in total) and the next format starts only after the current one ends; the live block refreshes every X ms, one line per thread" note (plus a core-mapping note when `--pin` is in play).
+The banner and the `== -m all serial walk ==` header are printed **before** any thread starts, followed by a "formats run one at a time: each format gets its own workers (-j, default 1; N slots in total) and the next format starts only after the current one ends; the live block refreshes every X ms, one line per thread" note and a hard-pinning note ("hard pinning: worker k of each format -> core (base+k) mod N").
 
 When `stdout` is a terminal, each format draws its live block as soon as it starts: the first line `-- format i/N: NAME · K worker (the next format starts only after this one ends)` names the current format, followed by **one line per thread of that format**, redrawn in place with an ANSI cursor-up plus `\r\033[K`, at the `-r/--refresh` cadence (1000 ms by default):
 
@@ -154,7 +154,7 @@ The main thread polls the worker counter in ≤1 ms slices and redraws a frame w
 
 The fields are: that thread's step count (thousands grouping), the format name, `wK/N` (worker K of N for this format), the logical core it actually ran on, the current value after `=` (bit pattern appended under `--showbits`), that thread's elapsed time and its step rate; with `-t/--timeout` a `elapsed / cap  percent` tail is added. The step total is not known in advance, so there is no `done/total` counter and no percent progress like the single-format line has.
 
-The core column reports what the worker actually observed (`GetCurrentProcessorNumber` / `sched_getcpu`), not an echo of the `--pin` argument: with `--pin <base>` it shows the target `base+t` (t = the worker's global slot index, wrapped by the logical core count) and appends `*` when the observed core disagrees — a fresh thread not migrated yet, or a bind the OS refused. Without `--pin` it shows the observed core alone.
+The core column reports what the worker actually observed (`GetCurrentProcessorNumber` / `sched_getcpu`), not a copy of the target: this mode hard-pins by default, so the column shows the target `(base+k) % logical_cores` (k = worker index inside the format, wrapped by the logical core count) and appends `*` when the observed core disagrees — a fresh thread not migrated yet, or a bind the OS refused. Before a worker publishes its first progress snapshot its core is unknown and no `*` is drawn.
 
 The block is height-capped to the terminal (`fw_screen_rows()`, 7 rows reserved: banner, section, note, format header and spares): when the current format's thread count exceeds the budget, only the first `rows-8` rows are drawn and the last line becomes `… N more threads not shown (terminal M rows; the final table aggregates per format)`. The block therefore never wraps or scrolls, so the cursor-up count stays exact.
 

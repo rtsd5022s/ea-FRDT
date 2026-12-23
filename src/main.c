@@ -887,12 +887,12 @@ static void all_live_frame(int fmt_id, int fmt_idx, int fmt_total, int workers, 
         } else {
             snprintf(tail, sizeof(tail), "%s", ts);
         }
-        /* Pin target from --pin (worker t -> base+t, wrapping), with the core the
-           worker actually ran on appended as a mismatch mark: `c02*` means the
-           affinity request has not taken effect (yet, or at all). Without --pin
-           the column shows the observed CPU only. */
+        /* Pin target from the hard pinning of this mode (worker k -> base+k,
+           wrapping), with the core the worker actually ran on appended as a
+           mismatch mark: `c02*` means the affinity request has not taken
+           effect (yet, or at all). Every worker is pinned by default. */
         int hw = fw_logical_cores();
-        int want = pin_base >= 0 ? (pin_base + t) % hw : -1;
+        int want = pin_base >= 0 ? (pin_base + k) % hw : -1;
         int cpu = fw_progress_cpu(&prog[t]);
         if (want > 999) want = 999; /* keep the column fixed-width even on absurd core counts */
         if (cpu > 999) cpu = 999;
@@ -1032,6 +1032,10 @@ static int run_all(void) {
         per[i] = fw_fmt_by_id(ids[i]) ? ((njobs > 0 && jobs[i] > 0) ? jobs[i] : 1) : 0;
         nthreads += per[i];
     }
+    /* Strong pinning is the default here: worker k of each format is bound to
+       core (pin_base + k) % logical cores. `--pin <base>` only shifts the base;
+       without it every format's single worker runs on core 0. */
+    int pin_base = g_pin_core >= 0 ? g_pin_core : 0;
 
     worker_arg *args = (worker_arg *)calloc((size_t)nthreads, sizeof(worker_arg));
     fw_thread **threads = (fw_thread **)calloc((size_t)nthreads, sizeof(fw_thread *));
@@ -1083,6 +1087,10 @@ static int run_all(void) {
     bool human = !g_json && !g_opt.quiet;
     const char *live_env = getenv("EAFRDT_LIVE");
     bool live_ui = human && (live_env ? atoi(live_env) != 0 : fw_stdout_is_tty());
+    /* Before a worker publishes anything its slot's core is unknown, not CPU 0;
+       without this the very first frame would paint a bogus mismatch mark. */
+    if (live_ui)
+        for (int t = 0; t < nthreads; ++t) atomic_store(&prog[t].cpu, -1);
     /* -r 0 means "every step" in single mode, which has no meaning for a block
        that redraws N lines; fall back to 1 s and say so. */
     long long live_ms = g_opt.refresh_ms > 0 ? g_opt.refresh_ms : 1000;
@@ -1115,12 +1123,12 @@ static int run_all(void) {
                      nthreads);
         }
         cui_note(s1);
-        if (g_pin_core >= 0) {
+        {
             int hw = fw_logical_cores();
             snprintf(s1, sizeof(s1),
-                     fw_tr("绑核：worker t → 逻辑核 (%d+t) mod %d，逐线程固定，结束复位",
-                           "affinity: worker t -> core (%d+t) mod %d, fixed per thread, released on exit"),
-                     g_pin_core, hw);
+                     fw_tr("强绑核：每格式 worker k → 逻辑核 (%d+k) mod %d，逐线程固定，结束复位",
+                           "hard pinning: worker k of each format -> core (%d+k) mod %d, fixed per thread, released on exit"),
+                     pin_base, hw);
             cui_note(s1);
         }
         fflush(stdout);
@@ -1152,7 +1160,7 @@ static int run_all(void) {
                 args[t].slot = i;
                 args[t].prog = live_ui ? &prog[t] : NULL;
                 args[t].running = live_ui ? &running : NULL;
-                args[t].pin_core = g_pin_core >= 0 ? (g_pin_core + t) % fw_logical_cores() : -1;
+                args[t].pin_core = (pin_base + k) % fw_logical_cores();
                 if (live_ui) atomic_fetch_add(&running, 1);
                 threads[t] = fw_thread_start(worker_main, &args[t]);
                 /* A thread that never started must not leave the counter up, or the
@@ -1165,12 +1173,12 @@ static int run_all(void) {
                    finished format drag the wall clock up to the next tick. */
                 double interval = (double)live_ms;
                 double due = fw_now_ms() + interval;
-                all_live_frame(ids[i], i, n, nw, base, g_pin_core, prog,
+                all_live_frame(ids[i], i, n, nw, base, pin_base, prog,
                                (double)g_timeout_sec, &drawn);
                 while (atomic_load(&running) > 0) {
                     double now = fw_now_ms();
                     if (now >= due) {
-                        all_live_frame(ids[i], i, n, nw, base, g_pin_core, prog,
+                        all_live_frame(ids[i], i, n, nw, base, pin_base, prog,
                                        (double)g_timeout_sec, &drawn);
                         due = now + interval;
                     } else {
@@ -1674,8 +1682,8 @@ int main(int argc, char **argv) {
             fclose(g_events_file);
             g_events_file = NULL;
         }
-        cui_error(fw_tr("错误：--boost/--preset iron/--dump-events 仅在单格式有效（--pin 可用于 -m all，逐线程绑核）",
-                        "error: --boost/--preset iron/--dump-events are single-format only (--pin works in -m all, one core per worker)"));
+        cui_error(fw_tr("错误：--boost/--preset iron/--dump-events 仅在单格式有效（-m all 默认强绑核，--pin 仅改起点）",
+                        "error: --boost/--preset iron/--dump-events are single-format only (-m all is hard-pinned by default; --pin only shifts the base)"));
         fw_teardown_on_exit();
         return 2;
     }

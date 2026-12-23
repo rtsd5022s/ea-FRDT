@@ -41,7 +41,7 @@ Subnormal arithmetic is microcode-slow on many FPUs; benchmark inputs stay norma
 
 ### Fig leaf seven: single-threaded heroics, no multi-core contention
 
-`-m all` walks the chain one format at a time: each format starts `-j` threads (1 by default), and the next format gets its turn only after every thread of the current one has been joined. By default no cores are pinned and no priority is raised — all threads run at the OS default priority and the scheduler spreads them — (opt-in `--pin` binds worker slot t to a core; `--boost` is single-format only). Each worker keeps its state on its own stack and results are merged per format after join. Deterministic step counts across workers coexist with speed variation from contention and throttling.
+`-m all` walks the chain one format at a time: each format starts `-j` threads (1 by default), and the next format gets its turn only after every thread of the current one has been joined. Cores are hard-pinned by default (worker k of each format sits on `(base+k) % logical_cores`, base 0 unless `--pin <base>` shifts it) and no priority is raised — all threads run at the OS default priority (`--boost` is single-format only). Each worker keeps its state on its own stack and results are merged per format after join. Deterministic step counts across workers coexist with speed variation from contention and throttling.
 
 ## 3. What ea-FRDT removes
 
