@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ea_FRDT VERSION 1.0.6 LANGUAGES C)
+project(ea_FRDT VERSION 1.0.7 LANGUAGES C)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

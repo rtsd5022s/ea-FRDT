@@ -2,7 +2,7 @@
 
 > **状态（2026-10）：** 本仓库为纯 C23 实现——12 个 C 翻译单元，无 C++ 源码、无 C++ 运行时。旧 C++23 树归档于 `backup/`，不参与构建。构建方式、文件布局与库用法见根 `README.md`、`CHANGELOG.md`、`libeafrdt/README.md`。
 
-> 适用版本：ea-FRDT v1.0.6，C23，GCC/Clang 目标（MSVC 在配置阶段直接拒绝）。
+> 适用版本：ea-FRDT v1.0.7，C23，GCC/Clang 目标（MSVC 在配置阶段直接拒绝）。
 
 ## 一、这里说的"成本"是什么
 

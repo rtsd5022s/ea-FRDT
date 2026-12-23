@@ -77,7 +77,7 @@ int width       = eafrdt_format_bytes(EAFRDT_BID32);     /* 4 */
 | Function | Contract |
 |---|---|
 | `long long eafrdt_walk(fmt, start, multiplier, timeout_sec, *reason)` | Walk until exit; returns steps, writes exit reason (may be NULL). `timeout_sec <= 0` = unlimited. 0 steps for an invalid `fmt`. |
-| `const char *eafrdt_version(void)` | `EAFRDT_VERSION_STRING`, e.g. `"1.0.6"` |
+| `const char *eafrdt_version(void)` | `EAFRDT_VERSION_STRING`, e.g. `"1.0.7"` |
 | `int eafrdt_format_count(void)` | 17 (`EAFRDT_FMT_COUNT`) |
 | `const char *eafrdt_format_token(fmt)` / `..._name(fmt)` | Static strings (`"fp128"` / `"FP128"`), NULL if invalid |
 | `int eafrdt_format_bytes(fmt)` | Natural record width 1/2/4/8/16, 0 if invalid |

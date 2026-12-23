@@ -165,7 +165,7 @@ total      -                     1,267    2004.902        632  -              -
 `--json`（机器可读，单行，不出表格）：
 
 ```json
-{"tool":"ea-FRDT","version":"1.0.6","mode":"all","wall_ms":7.227,
+{"tool":"ea-FRDT","version":"1.0.7","mode":"all","wall_ms":7.227,
  "system":{"hardware_threads":8,"physical_threads":4,"hires_timer":true,
            "affinity":true,"compiler":"gcc","c_std":"c23","cpu":"..."},
  "total_steps":15776,"overall_rate":2182538.4,

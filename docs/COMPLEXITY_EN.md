@@ -2,7 +2,7 @@
 
 > **Status (Oct 2026):** this repository is a pure C23 implementation — twelve C translation units, no C++ source, no C++ runtime. The previous C++23 tree is archived under `backup/` and is not built. Build, layout and library usage are described in the root `README.md`, `CHANGELOG.md` and `libeafrdt/README.md`.
 
-> Scope: ea-FRDT v1.0.6, C23, GCC/Clang targets (MSVC rejected at configure time).
+> Scope: ea-FRDT v1.0.7, C23, GCC/Clang targets (MSVC rejected at configure time).
 
 ## 1. What "cost" means here
 

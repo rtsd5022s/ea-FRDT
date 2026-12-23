@@ -177,7 +177,7 @@ DPD（Densely Packed Decimal）把 3 个十进制数字编成 10 位二进制，
 | 0x54 | i32 | loop_count | 重复次数（-1=无限） |
 | 0x58 | f64 | delay_ms | 每步限速毫秒 |
 | 0x60 | char[32] | format_name | NUL 填充，最长 31 字符 |
-| 0x80 | char[32] | tool_version | 如 `v1.0.6` |
+| 0x80 | char[32] | tool_version | 如 `v1.0.7` |
 | 0xA0..0xFF | bytes | reserved | 保留零填充 |
 
 `dump_inspect.py` 退出码：`0`=头/载荷 CRC、文件长度与记录几何全部一致；`1`=文件可读但 CRC 不符，或文件长度、`record_count×record_size` 与载荷字节数不一致；`2`=非 v2（过短、magic 不符、旧 v1 遗留布局）；`3`=无法打开/解析异常。旧 v1 布局（`0xC0` DPD 倍率位串、`0xE0` 载荷 CRC、`0xE8` 自制 CPU hash）不再被该工具解析，旧样本会被判为不支持而非崩溃。

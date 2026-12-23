@@ -177,7 +177,7 @@ Records follow the header at offset `256 .. EOF`. The layout below is what `dump
 | 0x54 | i32 | loop_count | repetitions (-1=infinite) |
 | 0x58 | f64 | delay_ms | per-step throttle milliseconds |
 | 0x60 | char[32] | format_name | NUL-padded, max 31 chars |
-| 0x80 | char[32] | tool_version | e.g. `v1.0.6` |
+| 0x80 | char[32] | tool_version | e.g. `v1.0.7` |
 | 0xA0..0xFF | bytes | reserved | reserved zero padding |
 
 `dump_inspect.py` exit codes: `0`=header/payload CRC, file size, and record geometry all consistent; `1`=readable but a CRC mismatches, or file size / `record_count×record_size` disagrees with payload_bytes; `2`=not v2 (too short, bad magic, legacy v1 layout); `3`=cannot open/parse. The legacy v1 layout (`0xC0` DPD factor bits, `0xE0` payload CRC, `0xE8` ad-hoc CPU hash) is no longer parsed; old samples are reported as unsupported instead of crashing.

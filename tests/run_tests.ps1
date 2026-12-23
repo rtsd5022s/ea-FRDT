@@ -1,4 +1,4 @@
-﻿# ea-FRDT deterministic regression runner.
+# ea-FRDT deterministic regression runner.
 # Builds a throwaway binary under tests/tmp (git-ignored), regenerates raw samples,
 # and runs the two strict verifiers. Exit code 0 only if both verifiers pass.
 # Toolchain: GNU/Clang target only (MSVC is not supported by this project).
@@ -177,7 +177,7 @@ if (-not (Test-Path -LiteralPath $cmake)) {
     $env:PATH = (Join-Path $prefix 'bin') + ';' + $env:PATH
     $run = & (Join-Path $cfg 'eafrdt-consumer.exe') 2>&1
     $k6 = $LASTEXITCODE
-    $sawVersion = ($run | Select-String -SimpleMatch 'libeafrdt 1.0.6, 17 formats').Count -eq 1
+    $sawVersion = ($run | Select-String -SimpleMatch 'libeafrdt 1.0.7, 17 formats').Count -eq 1
     $sawWalk = ($run | Select-String -SimpleMatch 'walk f16').Count -eq 1
     if ($k6 -ne 0 -or -not $sawVersion -or -not $sawWalk) {
         Write-Host ("FAILED external consumer run ec={0} version-banner={1} walk-line={2}" -f $k6, $sawVersion, $sawWalk)

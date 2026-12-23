@@ -146,7 +146,7 @@ if command -v pkg-config >/dev/null 2>&1; then
         || fail "pkg-config cannot resolve eafrdt.pc"
     PCLIBS=$(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --libs eafrdt) \
         || fail "pkg-config --libs eafrdt"
-    [ "$PCVER" = "1.0.6" ] || fail "pkg-config version $PCVER != 1.0.6"
+    [ "$PCVER" = "1.0.7" ] || fail "pkg-config version $PCVER != 1.0.7"
     PCLIBDIR=$(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --variable=libdir eafrdt)
     case "$PCLIBDIR" in
         *build-ci-prefix/*) ;;

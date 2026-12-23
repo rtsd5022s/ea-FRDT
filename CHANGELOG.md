@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (main)
+## v1.0.7 (2026-12-23)
 
 ### `-m all` hard-pins every worker by default
 

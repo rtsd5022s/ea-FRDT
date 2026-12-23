@@ -34,8 +34,8 @@
 /* Version of this header and of the library it describes. */
 #define EAFRDT_VERSION_MAJOR 1
 #define EAFRDT_VERSION_MINOR 0
-#define EAFRDT_VERSION_PATCH 6
-#define EAFRDT_VERSION_STRING "1.0.6"
+#define EAFRDT_VERSION_PATCH 7
+#define EAFRDT_VERSION_STRING "1.0.7"
 
 #ifdef __cplusplus
 extern "C" {
@@ -81,7 +81,7 @@ EAFRDT_API long long eafrdt_walk(enum eafrdt_fmt fmt,
                                  double timeout_sec,
                                  int* reason);
 
-/* Library version string, e.g. "1.0.6". */
+/* Library version string, e.g. "1.0.7". */
 EAFRDT_API const char* eafrdt_version(void);
 
 /* Number of supported formats (matches EAFRDT_FMT_COUNT). */

@@ -93,7 +93,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 126,976 bytes (124 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
+clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 115,200 bytes (about 113 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
 
 ## Quick start
 
@@ -254,7 +254,7 @@ Key choices: one tagged union `fw_val` (`kind`/`sign`/`inf`/`exp`/`man`/`lo`/`co
 Single mode, non-quiet (`ea-FRDT 0 -m dec32 --steps 3 --showbits hex`, ANSI stripped):
 
 ```
-ea-FRDT 1.0.6 · C23 integer core
+ea-FRDT 1.0.7 · C23 integer core
 Clang 23.1.3 · Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
 8 logical / 4 physical threads · high-resolution timer
 --------------------------------------------------------------------------

@@ -80,7 +80,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-libstdc++` 无从谈起；单加 `-static` 即得自包含产物。`-Oz -flto=thin -ffunction-sections -fdata-sections -Wl,--gc-sections -static` 这条 release 链接已做回归验证，Windows 实测 126,976 字节（124 KB）。需要微架构定向时加 `-march=x86-64-v2`、`-march=x86-64-v3` 或 `-march=native`。
+clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-libstdc++` 无从谈起；单加 `-static` 即得自包含产物。`-Oz -flto=thin -ffunction-sections -fdata-sections -Wl,--gc-sections -static` 这条 release 链接已做回归验证，Windows 实测 115,200 字节（约 113 KB）。需要微架构定向时加 `-march=x86-64-v2`、`-march=x86-64-v3` 或 `-march=native`。
 
 ## 快速上手
 
@@ -241,7 +241,7 @@ dump_inspect.py        schema v2 校验器：头/载荷双 CRC-32、长度与记
 单模式非静默（`ea-FRDT 0 -m dec32 --steps 3 --showbits hex`，ANSI 色已剥离）：
 
 ```
-ea-FRDT 1.0.6 · C23 integer core
+ea-FRDT 1.0.7 · C23 integer core
 Clang 23.1.3 · Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
 8 逻辑 / 4 物理线程 · 高精度计时器
 --------------------------------------------------------------------------

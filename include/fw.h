@@ -15,7 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define FW_VERSION "1.0.6"
+#define FW_VERSION "1.0.7"
 
 /* ---------------------------------------------------------------- u128 counter
  * Step counters and big-number products are hand-rolled on uint64_t limbs.
