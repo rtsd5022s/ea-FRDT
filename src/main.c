@@ -993,6 +993,11 @@ static int run_all(void) {
     }
     if (njobs == 0) {
         for (int i = 0; i < n; ++i) jobs[i] = 1;
+    } else {
+        /* A short list/range describes the leading formats; the last entry
+           carries on to the rest, so `-j 4` means four workers for every
+           format and `-j 1-4` ramps 1,2,3,4 and keeps 4 afterwards. */
+        for (int i = njobs; i < n; ++i) jobs[i] = jobs[njobs - 1];
     }
 
     /* width-broadcast warning gate */

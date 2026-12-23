@@ -4,15 +4,23 @@
 
 ### `-j` accepts inclusive ranges
 
-- `-j 1-4` now expands to `1,2,3,4` for the first four formats. Previously the
-  parser stopped at `-`, so `-j 1-4` only set the first format to 1 and silently
-  left the rest at 1 too. Comma-separated counts still work and ranges can be
-  mixed in (`-j 1-3,2`); values above the logical core count are still capped
-  and entries beyond the chain length are ignored.
+- `-j 1-4` now expands to `1,2,3,4`. Previously the parser stopped at `-`, so
+  `-j 1-4` only set the first format to 1 and silently left the rest at 1 too.
+  Comma-separated counts still work and ranges can be mixed in (`-j 1-3,2`);
+  values above the logical core count are still capped and entries beyond the
+  chain length are ignored.
+- **A short spec carries its last entry on to the remaining formats.** `-j 1-4`
+  was giving 1/2/3/4 only to the first four formats and leaving every later
+  format at 1, so the long formats in the default chain (FP16/FP32/Dec32/FP64…)
+  still drew a single thread row and looked as if `-j` had no effect. Now
+  `-j 4` means 4 workers for every format and `-j 1-4` keeps 4 from the fourth
+  format onward.
 - A descending or truncated spec (`4-1`, `1-`, non-numeric) now exits 2 with an
   error instead of silently falling back to the defaults.
-- Contract checks grew to 107: M25 verifies `-j 1-4` on a four-format chain
-  produces `workers:[1,2,3,4]`, M26 checks a descending range exits 2.
+- Contract checks grew to 109: M25 verifies `-j 1-4` on a four-format chain
+  produces `workers:[1,2,3,4]`, M26 checks a descending range exits 2, M27
+  checks `-j 4` yields `[4,4]`, M28 checks `-j 1-4` on a five-format chain
+  yields `[1,2,3,4,4]`.
 
 ### `-m all` hard-pins every worker by default
 

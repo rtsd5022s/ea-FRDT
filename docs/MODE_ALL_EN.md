@@ -33,12 +33,13 @@ Unknown tokens abort with exit code 2 and an empty stdout. Aliases (`fp8-e4m3`, 
 
 ## Threads per format: `-j/--jobs`
 
-`-j` gives the worker count **per format**, in chain order (comma-separated counts or inclusive ranges `a-b`; `-j 1-4` equals `-j 1,2,3,4`, and mixed forms like `-j 1-3,2` work too), capped at the logical core count; those workers run in parallel only inside their own format's slot, and the next format starts once all of them have finished (`-j 3` does not let formats 1 and 2 run at the same time); a descending or truncated range (`4-1`, `1-`) exits 2:
+`-j` gives the worker count **per format**, in chain order (comma-separated counts or inclusive ranges `a-b`; `-j 1-4` equals `-j 1,2,3,4`, and mixed forms like `-j 1-3,2` work too); **when the spec has fewer entries than the chain, the last entry carries on to the remaining formats**, so `-j 4` means four workers for every format and `-j 1-4` ramps 1/2/3/4 and keeps 4 afterwards; values are capped at the logical core count; those workers run in parallel only inside their own format's slot, and the next format starts once all of them have finished (`-j 3` does not let formats 1 and 2 run at the same time); a descending or truncated range (`4-1`, `1-`) exits 2:
 
 | Spec | Chain `f32,dec32` |
 |---|---|
 | (absent) | 1, 1 |
-| `-j 3` | 3, 1 |
+| `-j 3` | 3, 3 (last entry carries on) |
+| `-j 4` | 4, 4 (four workers per format) |
 | `-j 1,3` | 1, 3 |
 | `-j 1-2` | 1, 2 (inclusive range, same as `-j 1,2`) |
 | `-j 0` | 1, 1 (non-positive values fall back to 1) |

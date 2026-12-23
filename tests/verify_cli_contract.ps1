@@ -326,6 +326,20 @@ Check ($ec -eq 0 -and $m25w -eq '1,2,3,4') "M25 -j 1-4 expands to an inclusive p
 $ec = Invoke-Cli @('0','-m','all','--only','f32','-j','4-1','--steps','1','-q') (Join-Path $TmpDir 'm26.out') (Join-Path $TmpDir 'm26.err')
 Check ($ec -eq 2) "M26 descending or malformed -j range exits 2 (got $ec)"
 
+# M27-M28: a short -j spec repeats its last entry for the remaining formats.
+$m27 = Join-Path $TmpDir 'm27.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f16','-j','4','--steps','1','-q','--json') $m27 (Join-Path $TmpDir 'm27.err')
+$m27t = if (Test-Path $m27) { Get-Content $m27 -Raw } else { '' }
+$m27w = ''
+if ($m27t) { try { $m27w = ((($m27t | ConvertFrom-Json).workers) -join ',') } catch { $m27w = 'parse-error' } }
+Check ($ec -eq 0 -and $m27w -eq '4,4') "M27 -j 4 applies to every format (workers=$m27w)"
+$m28 = Join-Path $TmpDir 'm28.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f16,f64,fp128,fp32','-j','1-4','--steps','1','-q','--json') $m28 (Join-Path $TmpDir 'm28.err')
+$m28t = if (Test-Path $m28) { Get-Content $m28 -Raw } else { '' }
+$m28w = ''
+if ($m28t) { try { $m28w = ((($m28t | ConvertFrom-Json).workers) -join ',') } catch { $m28w = 'parse-error' } }
+Check ($ec -eq 0 -and $m28w -eq '1,2,3,4,4') "M28 -j 1-4 carries its last entry to the remaining formats (workers=$m28w)"
+
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
 exit 0
