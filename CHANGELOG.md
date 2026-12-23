@@ -28,6 +28,11 @@
 - **Live block**: one line per pool thread now shows that thread's current
   format (or `--` while idle), current value/core/elapsed/rate, and a pool
   header (`-- 线程池 N worker · X/Y 完成 · 动态领取格式，无格式屏障`).
+- **Help and display text overhaul** — `-h/--help` is now fully bilingual
+  (zh/en) with every switch, alias, default, range, standalone mode, example
+  and exit code; English help no longer leaks Chinese strings. Engine card,
+  summary card, probe table and banner labels/values are localized (format
+  families, layouts, precision, start kinds, step modes, dump/events details).
 - Tests: contract checks grew to 136 (M46–M54 cover `-j` ALL default and
   `all` token, sleep clamping, thread summary and guards); parameter matrix
   grew to 427 checks. Docs updated across README/CN/EN, PARAMETERS, MODE_ALL,

@@ -22,8 +22,8 @@ void cui_rule(void) { printf("%s%s%s\n", C_DIM, "-------------------------------
 
 /* Title block: product line plus two optional context lines. */
 void cui_banner(const char *sub1, const char *sub2) {
-    printf("\n%s%sea-FRDT %s%s %s· C23 integer core%s\n", C_BOLD, C_CYAN, FW_VERSION, C_RST, C_DIM,
-           C_RST);
+    const char *core = fw_tr("C23 纯整数内核", "C23 integer core");
+    printf("\n%s%sea-FRDT %s%s %s· %s%s\n", C_BOLD, C_CYAN, FW_VERSION, C_RST, C_DIM, core, C_RST);
     if (sub1 && *sub1) printf("%s%s%s\n", C_DIM, sub1, C_RST);
     if (sub2 && *sub2) printf("%s%s%s\n", C_DIM, sub2, C_RST);
     cui_rule();

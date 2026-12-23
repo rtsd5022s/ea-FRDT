@@ -238,22 +238,32 @@ static fw_val start_of(const fw_fmt *f, fw_start_kind sk, double val) {
 /* --------------------------------------------------------- display helpers */
 static const char *kind_name(int kind) {
     switch (kind) {
-        case FK_BIN: return "FK_BIN";
-        case FK_X87: return "FK_X87";
-        case FK_Q128: return "FK_Q128";
-        case FK_DEC: return "FK_DEC";
-        case FK_BIGDEC: return "FK_BIGDEC";
-        case FK_DPD: return "FK_DPD";
+        case FK_BIN: return fw_tr("二进制", "binary");
+        case FK_X87: return fw_tr("x87 扩展", "x87 ext");
+        case FK_Q128: return fw_tr("binary128", "binary128");
+        case FK_DEC: return fw_tr("十进制 BID", "decimal BID");
+        case FK_BIGDEC: return fw_tr("十进制 BID128", "decimal BID128");
+        case FK_DPD: return fw_tr("十进制 DPD", "decimal DPD");
+    }
+    return "?";
+}
+
+static const char *step_ui_name(fw_step_mode sm) {
+    switch (sm) {
+        case FW_STEP_X102: return fw_tr("乘系数", "multiply factor");
+        case FW_STEP_MUL_ULP: return fw_tr("乘 1+1ULP", "multiply 1+1ULP");
+        case FW_STEP_ADD_ULP: return fw_tr("加 1ULP", "add 1ULP");
+        case FW_STEP_SUB_ULP: return fw_tr("减 1ULP", "subtract 1ULP");
     }
     return "?";
 }
 
 static const char *start_kind_name(fw_start_kind sk) {
     switch (sk) {
-        case FW_START_SUBNORMAL: return "min-subnormal";
-        case FW_START_MIN_NORMAL: return "min-normal";
-        case FW_START_MAX_FINITE: return "max-finite";
-        default: return "default";
+        case FW_START_SUBNORMAL: return fw_tr("最小非规格化数", "min-subnormal");
+        case FW_START_MIN_NORMAL: return fw_tr("最小规格化数", "min-normal");
+        case FW_START_MAX_FINITE: return fw_tr("最大有限数", "max-finite");
+        default: return fw_tr("默认 1.0", "default 1.0");
     }
 }
 
@@ -287,23 +297,27 @@ static void val_hex_str(const fw_fmt *f, const fw_val *v, char *out, size_t cap)
 static void layout_str(const fw_fmt *f, char *out, size_t cap) {
     switch (f->kind) {
         case FK_BIN:
-            snprintf(out, cap, "1 + %d + %d bits · bias %d", f->E, f->M, f->bias);
+            snprintf(out, cap, fw_tr("1 + %d + %d 位 · 偏置 %d", "1 + %d + %d bits · bias %d"),
+                     f->E, f->M, f->bias);
             break;
         case FK_X87:
-            snprintf(out, cap, "1 + 15 + 63 bits · explicit integer bit");
+            snprintf(out, cap, "%s", fw_tr("1 + 15 + 63 位 · 含显式整数位",
+                                           "1 + 15 + 63 bits · explicit integer bit"));
             break;
         case FK_Q128:
-            snprintf(out, cap, "1 + 15 + 112 bits · binary128");
+            snprintf(out, cap, "%s", fw_tr("1 + 15 + 112 位 · binary128",
+                                           "1 + 15 + 112 bits · binary128"));
             break;
         case FK_DEC:
         case FK_BIGDEC:
         case FK_DPD:
-            snprintf(out, cap, "1 + 5 + %d + %d bits · %s", f->exp_bits,
-                     f->bytes * 8 - 6 - f->exp_bits,
-                     f->kind == FK_DPD ? "densely packed" : "BID");
+            snprintf(out, cap, fw_tr("1 + 5 + %d + %d 位 · %s", "1 + 5 + %d + %d bits · %s"),
+                     f->exp_bits, f->bytes * 8 - 6 - f->exp_bits,
+                     f->kind == FK_DPD ? fw_tr("密集打包十进制", "densely packed decimal")
+                                       : fw_tr("二进制整数十进制", "binary integer decimal"));
             break;
         default:
-            snprintf(out, cap, "%d bits", f->bytes * 8);
+            snprintf(out, cap, fw_tr("%d 位", "%d bits"), f->bytes * 8);
             break;
     }
 }
@@ -312,19 +326,24 @@ static void layout_str(const fw_fmt *f, char *out, size_t cap) {
 static void precision_str(const fw_fmt *f, char *out, size_t cap) {
     switch (f->kind) {
         case FK_BIN:
-            snprintf(out, cap, "%d-bit significand · %.2f decimal digits", f->M + 1,
-                     (double)(f->M + 1) * 0.30102999566398120);
+            snprintf(out, cap, fw_tr("%d 位有效数 · 约 %.2f 位十进制",
+                                     "%d-bit significand · %.2f decimal digits"),
+                     f->M + 1, (double)(f->M + 1) * 0.30102999566398120);
             break;
         case FK_X87:
-            snprintf(out, cap, "64-bit significand · %.2f decimal digits",
+            snprintf(out, cap, fw_tr("64 位有效数 · 约 %.2f 位十进制",
+                                     "64-bit significand · %.2f decimal digits"),
                      64.0 * 0.30102999566398120);
             break;
         case FK_Q128:
-            snprintf(out, cap, "113-bit significand · %.2f decimal digits",
+            snprintf(out, cap, fw_tr("113 位有效数 · 约 %.2f 位十进制",
+                                     "113-bit significand · %.2f decimal digits"),
                      113.0 * 0.30102999566398120);
             break;
         default:
-            snprintf(out, cap, "%d decimal digits · emax %d · bias %d", f->sig, f->emax, f->dbias);
+            snprintf(out, cap, fw_tr("%d 位十进制 · emax %d · 偏置 %d",
+                                     "%d decimal digits · emax %d · bias %d"),
+                     f->sig, f->emax, f->dbias);
             break;
     }
 }
@@ -332,47 +351,52 @@ static void precision_str(const fw_fmt *f, char *out, size_t cap) {
 /* Startup card: what the engine is about to walk, and with which knobs. */
 static void print_engine_card(const fw_fmt *f, const fw_val *start, const fw_val *fac) {
     char buf[256], b1[96], b2[96], b3[96];
-    cui_section_bar(fw_tr("引擎 / engine", "engine"));
+    cui_section_bar(fw_tr("引擎信息 / engine", "engine"));
 
-    snprintf(buf, sizeof(buf), "%s (%s) · %s · %d B/step", f->name, f->tok, kind_name(f->kind),
-             f->bytes);
-    cui_kv("format", buf);
+    snprintf(buf, sizeof(buf), fw_tr("%s (%s) · %s · 每步 %d B", "%s (%s) · %s · %d B/step"),
+             f->name, f->tok, kind_name(f->kind), f->bytes);
+    cui_kv(fw_tr("格式", "format"), buf);
 
     layout_str(f, buf, sizeof(buf));
-    cui_kv("layout", buf);
+    cui_kv(fw_tr("布局", "layout"), buf);
 
     fw_val vmax = start_of(f, FW_START_MAX_FINITE, 1.0);
     fw_val vmin = start_of(f, FW_START_SUBNORMAL, 1.0);
     fw_val_render(f, &vmax, FW_DISP_SCI, 6, b1, sizeof(b1));
     fw_val_render(f, &vmin, FW_DISP_SCI, 6, b2, sizeof(b2));
-    snprintf(buf, sizeof(buf), "max %s · min %s", b1, b2);
-    cui_kv("range", buf);
+    snprintf(buf, sizeof(buf), "%s %s · %s %s", fw_tr("最大", "max"), b1, fw_tr("最小", "min"), b2);
+    cui_kv(fw_tr("范围", "range"), buf);
 
     precision_str(f, buf, sizeof(buf));
-    cui_kv("precision", buf);
+    cui_kv(fw_tr("精度", "precision"), buf);
 
     val_hex_str(f, start, b3, sizeof(b3));
     fw_val_render(f, start, FW_DISP_ENG, g_opt.digits, b1, sizeof(b1));
     if (b3[0]) snprintf(buf, sizeof(buf), "%s · %s · %s", start_kind_name(g_opt.start_kind), b1, b3);
     else snprintf(buf, sizeof(buf), "%s · %s", start_kind_name(g_opt.start_kind), b1);
-    cui_kv("start", buf);
+    cui_kv(fw_tr("起点", "start"), buf);
 
     fw_val_render(f, fac, FW_DISP_ENG, g_opt.digits, b1, sizeof(b1));
-    snprintf(buf, sizeof(buf), "%s (step %s, raw double %g)", b1, fw_step_name(g_opt.step_mode),
-             g_opt.factor);
-    cui_kv("factor", buf);
+    snprintf(buf, sizeof(buf), fw_tr("%s（步进 %s，原始倍率 %g）", "%s (step %s, raw double %g)"),
+             b1, step_ui_name(g_opt.step_mode), g_opt.factor);
+    cui_kv(fw_tr("倍率", "factor"), buf);
 
     char rbuf[32];
     if (g_opt.refresh_ms > 0) snprintf(rbuf, sizeof(rbuf), "%lld ms", g_opt.refresh_ms);
-    else snprintf(rbuf, sizeof(rbuf), "%s", fw_tr("每步刷新", "every step"));
-    snprintf(buf, sizeof(buf), "timeout %d s · refresh %s · delay %.3f ms%s", (int)g_timeout_sec, rbuf,
-             g_opt.delay_ms, g_sample_window_ms > 0 ? " · sample window on" : "");
-    cui_kv("limits", buf);
+    else snprintf(rbuf, sizeof(rbuf), "%s", fw_tr("每步", "every step"));
+    snprintf(buf, sizeof(buf),
+             fw_tr("超时 %d s · 刷新 %s · 延迟 %.3f ms%s",
+                   "timeout %d s · refresh %s · delay %.3f ms%s"),
+             (int)g_timeout_sec, rbuf, g_opt.delay_ms,
+             g_sample_window_ms > 0 ? fw_tr(" · 采样窗口开启", " · sample window on") : "");
+    cui_kv(fw_tr("限制", "limits"), buf);
 
     if (g_pin_core >= 0 || g_boost_enabled || g_iron_preset) {
-        snprintf(buf, sizeof(buf), "1%s%s%s", g_pin_core >= 0 ? " · pinned" : "",
-                 g_boost_enabled ? " · boosted" : "", g_iron_preset ? " · iron preset" : "");
-        cui_kv("threads", buf);
+        snprintf(buf, sizeof(buf), "%s%s%s%s", fw_tr("1 线程", "1 thread"),
+                 g_pin_core >= 0 ? fw_tr(" · 已绑核", " · pinned") : "",
+                 g_boost_enabled ? fw_tr(" · 已提级", " · boosted") : "",
+                 g_iron_preset ? fw_tr(" · iron 预设", " · iron preset") : "");
+        cui_kv(fw_tr("线程", "threads"), buf);
     }
 }
 
@@ -388,32 +412,35 @@ static void print_run_summary(const fw_result *r, bool card) {
     if (card) {
         cui_section_bar(fw_tr("结果 / summary", "summary"));
         fw_group_commas(ssteps, grouped, sizeof(grouped));
-        cui_kv("steps", grouped);
-        cui_kv("reason", fw_reason_name(r->reason));
+        cui_kv(fw_tr("步数", "steps"), grouped);
+        cui_kv(fw_tr("原因/reason", "reason"), fw_reason_name(r->reason));
         if (r->reason == FW_R_FIXED)
             snprintf(buf, sizeof(buf), "%s  %s", r->cur_value,
                      fw_tr("（达到 --steps 上限）", "(step cap reached)"));
         else
             snprintf(buf, sizeof(buf), "%s", r->cur_value);
-        cui_kv("final", buf);
+        cui_kv(fw_tr("终值", "final"), buf);
 
         ms_str(r->elapsed_ms, b1, sizeof(b1));
         rate_str(rate, b2, sizeof(b2));
         snprintf(buf, sizeof(buf), "%s · %s steps/s", b1, b2);
-        cui_kv("wall", buf);
+        cui_kv(fw_tr("墙钟", "wall"), buf);
 
         if (g_sample_window_ms > 0) {
             rate_str(g_rate_max, b1, sizeof(b1));
-            snprintf(buf, sizeof(buf), "%s steps/s peak · window %lld ms · %d samples", b1,
-                     g_sample_window_ms, g_rate_n);
-            cui_kv("throughput", buf);
+            snprintf(buf, sizeof(buf),
+                     fw_tr("峰值 %s steps/s · 窗口 %lld ms · %d 个样本",
+                           "%s steps/s peak · window %lld ms · %d samples"),
+                     b1, g_sample_window_ms, g_rate_n);
+            cui_kv(fw_tr("吞吐", "throughput"), buf);
         }
         if (g_dump_file && g_dump_path) {
             snprintf(buf, sizeof(buf), "%s · %ld B · %s · %d B/rec", g_dump_path, g_dump_bytes_written,
-                     g_dump_packed ? "packed" : "natural", g_dump_record_size);
-            cui_kv("dump", buf);
+                     g_dump_packed ? fw_tr("紧凑", "packed") : fw_tr("自然宽度", "natural"),
+                     g_dump_record_size);
+            cui_kv(fw_tr("转储", "dump"), buf);
         }
-        if (g_events_file) cui_kv("events", "JSONL trace written");
+        if (g_events_file) cui_kv(fw_tr("事件", "events"), fw_tr("JSONL 轨迹已写入", "JSONL trace written"));
     }
     snprintf(buf, sizeof(buf), fw_tr("总计 %s 步 · %s · 墙钟 %.3f ms", "TOTAL %s steps · %s · wall %.3f ms"),
              ssteps, fw_reason_name(r->reason), r->elapsed_ms);
@@ -624,42 +651,189 @@ static int run_self_test(void) {
 
 /* --------------------------------------------------------------------- help */
 static void print_help(void) {
-    printf("%s%s ea-FRDT %s%s\n", "\033[1m", "\033[36m", FW_VERSION, "\033[0m");
-    printf("%s\n", fw_tr("17 种浮点格式极限遍历器 · C23 纯整数实现（GCC/Clang）",
-                         "17-format extreme walker · C23 pure integer (GCC/Clang)"));
-    printf("\n%s\n", fw_tr("用法", "usage"));
-    printf("  ea-FRDT <delay_ms> [-m 格式] [选项]\n");
-    printf("  ea-FRDT --self-test | --pairwise A,B | --probe boundaries | -h\n");
+    const char *B = "\033[1m", *C = "\033[36m", *D = "\033[2m", *R = "\033[0m";
+    printf("%s%sea-FRDT %s%s  %s·  C23 · GCC / Clang%s\n", B, C, FW_VERSION, R, D, R);
+    if (g_lang == FW_LANG_ZH) {
+        printf("%s\n\n", "17 种浮点格式极限遍历器 · 纯整数步进内核（无 FPU 步进、无第三方运行时）");
 
-    printf("\n%s\n", fw_tr("格式 (-m/--mode)", "formats (-m/--mode)"));
-    printf("  fp4 fp6 fp8[e4m3] fp8-e5m2 f16 bf16 tf32 f32 f64 x87 fp128\n");
-    printf("  dec32 dec64 dec128 dpd32 dpd64 dpd128   ·   all (并发全部)\n");
+        printf("%s用法%s\n", B, R);
+        printf("  ea-FRDT <delay_ms> [-m <格式>] [选项]        单格式遍历（delay_ms=0 不限速）\n");
+        printf("  ea-FRDT -m all [delay_ms] [选项]             动态线程池遍历整条格式链（delay 默认 10 ms）\n");
+        printf("  ea-FRDT --self-test | --pairwise A,B | --probe boundaries\n");
+        printf("  ea-FRDT -h | --help [-lang zh|en]\n");
 
-    printf("\n%s\n", fw_tr("选项", "options"));
-    printf("  -a/--start <V|min-normal|max-finite>   -k/--factor <F>   -g/--step x1.02|mululp|addulp|subulp\n");
-    printf("  -f/--fmt eng|sci|full   -d/--digits N   --showbits hex|bin|off   -r/--refresh MS\n");
-    printf("  -t/--timeout S   --max-seconds S   -l/--loop N   --steps N   --sample-window MS\n");
-    printf("  -j/--jobs 1,3|1-4|all   --only f32,dec32   --thread-summary   --sleep system|MS\n");
-    printf("  -q/--quiet   --json   -y/--yes\n");
-    printf("%s\n", fw_tr("  （-j 按格式指定任务数，缺省 ALL=全部逻辑核；线程池动态领取，单线程一次只跑一个格式，跑完立即领下一个，不等其他格式）",
-                         "  (-j sets tasks per format, default ALL = all logical cores; a dynamic pool runs one format per thread and immediately claims the next, never waiting for other formats)"));
-    printf("%s\n", fw_tr("  （--sleep 任务间进程休眠：system 随系统（默认），数值钳到 10~1000 ms；--thread-summary 结束后输出每线程总汇）",
-                         "  (--sleep is the inter-task process pause: system default, numeric clamped to 10..1000 ms; --thread-summary prints per-thread totals after the run)"));
-    printf("  --compare <baseline.json>   --pairwise <A,B>   --probe boundaries\n");
-    printf("  --pin <core>   --boost   --preset iron\n");
-    printf("  --priority low|below-normal|normal|above-normal|high|realtime\n");
-    printf("  --dump <file>   --dump-endian little|big   --dump-packed   --dump-raw   --dump-events <jsonl>\n");
-    printf("  -lang zh|en   -h/--help   --self-test\n");
+        printf("\n%s格式（-m / --mode；缺省 f32；大小写不敏感）%s\n", B, R);
+        printf("  二进制/位级   fp4  fp6  fp8[e4m3]  fp8-e5m2  f16/fp16  bf16  tf32  f32/fp32  f64/fp64\n");
+        printf("  扩展精度      x87（80 位，显式整数位）  fp128（binary128）\n");
+        printf("  十进制 BID    dec32  dec64  dec128（decimal32/64/128 别名）\n");
+        printf("  十进制 DPD    dpd32  dpd64  dpd128（dpd-dec32/64/128 别名）\n");
+        printf("  all           默认 13 格式链（不含 dpd32/64/128 与 dec128；--only 可增删）\n");
 
-    printf("\n%s\n", fw_tr("示例", "examples"));
-    printf("  ea-FRDT 0 -m f32\n");
-    printf("  ea-FRDT 0 -m all --only f32,dec32 -j 1,3    # 终端里逐格式实时刷新\n");
-    printf("  ea-FRDT 0 -m all --refresh 250             # 实时块刷新间隔\n");
-    printf("  ea-FRDT 0 -m f32 --json\n");
-    printf("  ea-FRDT 0 -m f64 --dump walk.bin\n");
-    printf("  ea-FRDT --self-test\n");
-    printf("%s\n", fw_tr("  （-m all 的实时块只在 stdout 是终端时启用；重定向时为表头先打、结束后补行）",
-                         "  (the -m all live block needs a terminal on stdout; when redirected the header prints first and rows follow at the end)"));
+        printf("\n%s起点与步进%s\n", B, R);
+        printf("  -a, --start <V>                       起点：数值/科学计数/0x 原始位型，或 min-normal、max-finite\n");
+        printf("                                        （缺省 1.0；与 -s 互斥）\n");
+        printf("  -s, --subnormal                       从最小正非规格化数起步；与 -a 互斥\n");
+        printf("  -k, --factor <F>                      每步乘数（缺省 1.02；必须有限且 > 0）\n");
+        printf("  -g, --step <MODE>                     步进：x1.02 | x102 | mululp | addulp | subulp（缺省 x1.02）\n");
+
+        printf("\n%s显示与语言%s\n", B, R);
+        printf("  -f, --fmt eng|sci|full                显示记法（缺省 eng）\n");
+        printf("  -d, --digits <N>                      小数位：-1（完整）或 0..100（缺省 6）\n");
+        printf("  --bits, --showbits hex|bin|off        追加位表示（缺省 off；bin 按字段分组）\n");
+        printf("  -q, --quiet                           静默：只保留末尾总计行，不打印卡片/实时行\n");
+        printf("  --json                                单次运行输出一个纯 JSON（无 ANSI、无实时块）\n");
+        printf("  -lang, --lang zh|en                   界面语言（缺省 zh；建议放在 -h 之前）\n");
+        printf("  -h, --help                            显示本帮助并退出 0\n");
+
+        printf("\n%s运行控制%s\n", B, R);
+        printf("  -t, --timeout <S>                     墙钟超时秒数；0 = 不限（缺省 0）\n");
+        printf("  --max-seconds <S>                     独立墙钟上限（缺省 0=关；到期记为 timeout）\n");
+        printf("  -r, --refresh <MS>                    实时块刷新间隔；单格式缺省 0（每步），-m all 缺省 1000\n");
+        printf("  -l, --loop <N>                        仅 -m all：1 默认，-1 无限，N>1 重复 N 轮（上限 1,000,000）\n");
+        printf("  --steps <N>                           跑满 N 步即停（0=关，0..1000000000；原因 fixed）\n");
+        printf("  --sample-window <MS>                  统计每窗口步率 min/avg/p95/max（缺省关）\n");
+        printf("  -y, --yes                             跳过 -m all 的 10 秒确认门\n");
+
+        printf("\n%s-m all 动态线程池%s\n", B, R);
+        printf("  --only, --modes <LIST>                仅跑指定格式子集（逗号分隔，重复/别名自动去重）\n");
+        printf("  -j, --jobs <SPEC>                     每格式任务份数（缺省 ALL=全部逻辑核；支持 4、1,3、1-4、all、all,2）\n");
+        printf("                                        短规格末项延续；每格式一份任务 = 一次完整单线程 walk\n");
+        printf("                                        池大小 min(总任务数, 逻辑核数)；线程跑完一个立即领下一个，\n");
+        printf("                                        单线程一次只跑一个格式，不等其他格式结束（无格式屏障）\n");
+        printf("  --sleep, --sleep-ms, --process-sleep <V>\n");
+        printf("                                        任务间进程休眠：system/auto/default 随系统（缺省），\n");
+        printf("                                        数值毫秒钳制到 10..1000\n");
+        printf("  --thread-summary, --threads-summary, --show-threads, --per-thread\n");
+        printf("                                        结束后输出每线程总汇（JSON 追加 threads 数组）\n");
+        printf("  --pin <core>                         绑核起点：单格式绑本线程（默认不绑）；-m all 默认强绑核，\n");
+        printf("                                        池线程 k → 逻辑核 (core+k) mod 逻辑核数；越界 exit 2\n");
+
+        printf("\n%s优先级与预设%s\n", B, R);
+        printf("  --priority, --prio, --process-priority <LEVEL>\n");
+        printf("                                        low|below-normal|normal|above-normal|high|realtime\n");
+        printf("                                        （缺省 normal 不改；high/realtime 红色警告系统不稳定）\n");
+        printf("  --boost                               仅单格式：提升线程优先级（缺省关；-m all 拒绝）\n");
+        printf("  --preset iron, --iron                 仅单格式：--boost + 60 s 上限 + [iron] 提示（-m all 拒绝）\n");
+
+        printf("\n%s输出与诊断%s\n", B, R);
+        printf("  --dump <FILE>                         单格式写 256B schema v2 头 + 每步记录；-m all 仅空头部\n");
+        printf("  --dump-endian little|big              记录字节序（缺省 little）\n");
+        printf("  --dump-packed                         紧凑记录宽度（如 tf32 3 B）\n");
+        printf("  --dump-raw, --dump-no-header          --dump 裸流（无 256B 头；-m all 不支持并删除文件）\n");
+        printf("  --dump-events <JSONL>                 单格式 JSONL 轨迹（start/exit 两行；-m all 拒绝）\n");
+        printf("  --compare <BASELINE.json>             只读比对确定性 steps/reason，差异写 stderr\n");
+        printf("  --pairwise, --crosscheck <A,B>        独立对拍：dec32,dpd32 | dec64,dpd64 | f32,tf32\n");
+        printf("  --probe boundaries                    独立边界探针：8 快格式 × 4 起点 = 32 格，每格 32 步\n");
+        printf("  --self-test                           纯逻辑自检（CRC/DPD 往返/位宽/hex/净化），不进入遍历\n");
+
+        printf("\n%s示例%s\n", B, R);
+        printf("  ea-FRDT 0 -m f32                                单格式无限速自然遍历到溢出\n");
+        printf("  ea-FRDT 0 -m all --only f32,dec32 -j 1,3        终端实时块：每池线程一行\n");
+        printf("  ea-FRDT 0 -m all --sleep 10 --thread-summary   任务间 10 ms 休眠 + 每线程总汇\n");
+        printf("  ea-FRDT 0 -m all --json                         机器可读结果（含 pool_threads）\n");
+        printf("  ea-FRDT 0 -m f32 --steps 100 --json            固定 100 步后退出\n");
+        printf("  ea-FRDT 0 -m f64 --dump walk.bin               写 v2 dump\n");
+        printf("  ea-FRDT --pairwise f32,tf32                    独立对拍\n");
+        printf("  ea-FRDT --self-test                            纯逻辑自检\n");
+
+        printf("\n%s说明%s\n", B, R);
+        printf("  · 退出码：0 正常；1 取消或运行失败；2 参数/用法错误（错误走 stderr）。\n");
+        printf("  · 值步进保持纯整数；只有起点与倍率的字面量解析经过 double。\n");
+        printf("  · -m all 的实时块要求 stdout 是终端（EAFRDT_LIVE=1/0 可强制开关）；重定向时先表头、结束补行。\n");
+        printf("  · 强绑核失败会降级为不绑并在实时行核号后标 \"*\"；退出时自动恢复亲和。\n");
+    } else {
+        printf("%s\n\n", "17-format extreme walker · integer-only step core (no FPU steps, no third-party runtime)");
+
+        printf("%sUSAGE%s\n", B, R);
+        printf("  ea-FRDT <delay_ms> [-m <format>] [options]    single-format walk (delay_ms=0: unlimited)\n");
+        printf("  ea-FRDT -m all [delay_ms] [options]           dynamic worker pool over the chain (default delay 10 ms)\n");
+        printf("  ea-FRDT --self-test | --pairwise A,B | --probe boundaries\n");
+        printf("  ea-FRDT -h | --help [-lang zh|en]\n");
+
+        printf("\n%sFORMATS (-m / --mode; default f32; case-insensitive)%s\n", B, R);
+        printf("  binary/bit    fp4  fp6  fp8[e4m3]  fp8-e5m2  f16/fp16  bf16  tf32  f32/fp32  f64/fp64\n");
+        printf("  extended      x87 (80-bit, explicit integer bit)  fp128 (binary128)\n");
+        printf("  decimal BID   dec32  dec64  dec128 (aliases decimal32/64/128)\n");
+        printf("  decimal DPD   dpd32  dpd64  dpd128 (aliases dpd-dec32/64/128)\n");
+        printf("  all           default 13-format chain (excludes dpd32/64/128 and dec128; change with --only)\n");
+
+        printf("\n%sSTART AND STEP%s\n", B, R);
+        printf("  -a, --start <V>                       start value: number/scientific/0x raw bits, or min-normal, max-finite\n");
+        printf("                                        (default 1.0; mutually exclusive with -s)\n");
+        printf("  -s, --subnormal                       start at the smallest positive subnormal; excludes -a\n");
+        printf("  -k, --factor <F>                      step multiplier (default 1.02; finite and > 0)\n");
+        printf("  -g, --step <MODE>                     x1.02 | x102 | mululp | addulp | subulp (default x1.02)\n");
+
+        printf("\n%sDISPLAY AND LANGUAGE%s\n", B, R);
+        printf("  -f, --fmt eng|sci|full                number notation (default eng)\n");
+        printf("  -d, --digits <N>                      fractional digits: -1 (full) or 0..100 (default 6)\n");
+        printf("  --bits, --showbits hex|bin|off        append bit pattern (default off; bin groups fields)\n");
+        printf("  -q, --quiet                           quiet: footer only, no cards or live lines\n");
+        printf("  --json                                one machine-readable JSON per run (no ANSI, no live block)\n");
+        printf("  -lang, --lang zh|en                   UI language (default zh; place before -h)\n");
+        printf("  -h, --help                            print this help and exit 0\n");
+
+        printf("\n%sRUN CONTROL%s\n", B, R);
+        printf("  -t, --timeout <S>                     wall-clock timeout seconds; 0 = unlimited (default 0)\n");
+        printf("  --max-seconds <S>                     independent wall-clock cap (default 0=off; expiry maps to timeout)\n");
+        printf("  -r, --refresh <MS>                    live refresh interval; single default 0 (every step), -m all default 1000\n");
+        printf("  -l, --loop <N>                        -m all only: 1 default, -1 infinite, N>1 repeats (cap 1,000,000)\n");
+        printf("  --steps <N>                           stop after exactly N steps (0=off, 0..1000000000; reason fixed)\n");
+        printf("  --sample-window <MS>                  per-window steps/s min/avg/p95/max (default off)\n");
+        printf("  -y, --yes                             skip the 10-second confirmation gate in -m all\n");
+
+        printf("\n%s-m all DYNAMIC WORKER POOL%s\n", B, R);
+        printf("  --only, --modes <LIST>                subset of formats (comma-separated; duplicates/aliases deduplicated)\n");
+        printf("  -j, --jobs <SPEC>                     task copies per format (default ALL = every logical core; accepts\n");
+        printf("                                        4, 1,3, 1-4, all, all,2); a short spec repeats its last entry;\n");
+        printf("                                        one task = one complete single-threaded walk\n");
+        printf("                                        pool size = min(total tasks, logical cores); a thread runs one\n");
+        printf("                                        format at a time and immediately claims the next, never waiting\n");
+        printf("                                        for other formats (no format barrier)\n");
+        printf("  --sleep, --sleep-ms, --process-sleep <V>\n");
+        printf("                                        inter-task process pause: system/auto/default follows the OS\n");
+        printf("                                        (default), numeric ms clamped to 10..1000\n");
+        printf("  --thread-summary, --threads-summary, --show-threads, --per-thread\n");
+        printf("                                        append per-thread totals after the run (JSON adds threads array)\n");
+        printf("  --pin <core>                          pin base: single format pins this thread (off by default);\n");
+        printf("                                        -m all is hard-pinned by default, pool thread k -> core\n");
+        printf("                                        (core+k) mod logical cores; out-of-range exits 2\n");
+
+        printf("\n%sPRIORITY AND PRESETS%s\n", B, R);
+        printf("  --priority, --prio, --process-priority <LEVEL>\n");
+        printf("                                        low|below-normal|normal|above-normal|high|realtime\n");
+        printf("                                        (default normal: untouched; high/realtime warn in red)\n");
+        printf("  --boost                               single format only: raise thread priority (default off; rejected by -m all)\n");
+        printf("  --preset iron, --iron                 single format only: --boost + 60 s cap + [iron] note (rejected by -m all)\n");
+
+        printf("\n%sOUTPUT AND DIAGNOSTICS%s\n", B, R);
+        printf("  --dump <FILE>                         single format: 256B schema v2 header + per-step records; -m all: empty header\n");
+        printf("  --dump-endian little|big              record byte order (default little)\n");
+        printf("  --dump-packed                         compact record width (e.g. tf32 3 B)\n");
+        printf("  --dump-raw, --dump-no-header          raw dump without the 256B header (-m all rejects and removes the file)\n");
+        printf("  --dump-events <JSONL>                 single format JSONL trace (start/exit lines; rejected by -m all)\n");
+        printf("  --compare <BASELINE.json>             read-only compare of deterministic steps/reason; mismatches go to stderr\n");
+        printf("  --pairwise, --crosscheck <A,B>        standalone compare: dec32,dpd32 | dec64,dpd64 | f32,tf32\n");
+        printf("  --probe boundaries                    standalone boundary probe: 8 quick formats x 4 starts = 32 cells, 32 steps each\n");
+        printf("  --self-test                           pure-logic self-test (CRC/DPD round-trip/bit widths/hex/sanitize)\n");
+
+        printf("\n%sEXAMPLES%s\n", B, R);
+        printf("  ea-FRDT 0 -m f32                                single format, unlimited speed until overflow\n");
+        printf("  ea-FRDT 0 -m all --only f32,dec32 -j 1,3        terminal live block, one line per pool thread\n");
+        printf("  ea-FRDT 0 -m all --sleep 10 --thread-summary    10 ms inter-task pause + per-thread summary\n");
+        printf("  ea-FRDT 0 -m all --json                         machine-readable result (includes pool_threads)\n");
+        printf("  ea-FRDT 0 -m f32 --steps 100 --json             stop after exactly 100 steps\n");
+        printf("  ea-FRDT 0 -m f64 --dump walk.bin                write a v2 dump\n");
+        printf("  ea-FRDT --pairwise f32,tf32                     standalone pairwise compare\n");
+        printf("  ea-FRDT --self-test                             pure-logic self-test\n");
+
+        printf("\n%sNOTES%s\n", B, R);
+        printf("  · Exit codes: 0 success; 1 cancelled/runtime failure; 2 invalid arguments (errors on stderr).\n");
+        printf("  · Value steps stay integer-only; only start/factor literal parsing goes through double.\n");
+        printf("  · The -m all live block needs a terminal on stdout (EAFRDT_LIVE=1/0 forces it); redirected output\n");
+        printf("    prints the header first and rows at the end.\n");
+        printf("  · A failed hard pin degrades to unpinned and marks the live core id with \"*\"; affinity is restored on exit.\n");
+    }
 }
 
 /* ----------------------------------------------------------------- pairwise */
@@ -797,8 +971,10 @@ static int run_probe(void) {
         return 0;
     }
     cui_section(fw_tr("probe · boundaries", "probe · boundaries"));
-    printf("%s%-10s %-10s %-12s %10s %9s %-14s %s%s\n", "\033[1m", "format", "engine", "boundary",
-           "steps", "rate", "reason", "final_value", "\033[0m");
+    printf("%s%-10s %-10s %-12s %10s %9s %-14s %s%s\n", "\033[1m",
+           fw_tr("格式", "format"), fw_tr("引擎", "engine"), fw_tr("边界", "boundary"),
+           fw_tr("步数", "steps"), fw_tr("步率", "rate"), fw_tr("原因", "reason"),
+           fw_tr("终值", "final_value"), "\033[0m");
     idx = 0;
     double total = 0.0;
     for (size_t i = 0; i < sizeof(ftoks) / sizeof(ftoks[0]); ++i) {
@@ -817,7 +993,8 @@ static int run_probe(void) {
     cui_note(fw_tr("每格固定 32 步，独立模式", "fixed 32 steps per cell, standalone"));
     char ts[24];
     ms_str(total, ts, sizeof(ts));
-    printf("total %s · 32 cells · 8 formats x 4 boundaries\n", ts);
+    printf("%s %s · %s\n", fw_tr("合计耗时", "total elapsed"), ts,
+           fw_tr("32 格 · 8 格式 × 4 边界", "32 cells · 8 formats x 4 boundaries"));
     free(cells);
     return 0;
 }
@@ -1249,7 +1426,7 @@ static int run_all(void) {
         for (int i = 0; i < n; ++i)
             if (per[i] > maxw) maxw = per[i];
         snprintf(s2, sizeof(s2),
-                 fw_tr("%d 种格式 · 动态线程池 %d worker · %d 个格式任务 · 每格式至多 %d 任务 · %s · delay %.3f ms · timeout %d s · 起点 %s",
+                 fw_tr("%d 种格式 · 动态线程池 %d worker · %d 个格式任务 · 每格式至多 %d 任务 · %s · 延迟 %.3f ms · 超时 %d s · 起点 %s",
                        "%d formats · dynamic pool of %d workers · %d format tasks · up to %d tasks per format · %s · delay %.3f ms · timeout %d s · start %s"),
                  n, pool_n, total_tasks, maxw,
                  g_opt.only_csv && *g_opt.only_csv ? fw_tr("--only 子集", "--only subset")
