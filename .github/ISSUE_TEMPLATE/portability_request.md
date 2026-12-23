@@ -8,7 +8,7 @@ labels: portability
 **Platform**
 - OS: (macOS / FreeBSD / NetBSD / OpenBSD / Android / Linux on ARM64 / Linux on RISC-V / other)
 - Arch: (x86_64 / arm64 / aarch64 / riscv64 / other)
-- Compiler: (clang++ version / g++ version)
+- Compiler: (gcc/clang version; MSVC and clang-cl are not supported)
 
 **What did you have to change?**
 List the files and the diffs:

@@ -8,7 +8,7 @@ labels: bug, baseline
 **Environment**
 - OS:
 - CPU: (e.g. i7-6700, Ryzen 7 5800X3D)
-- Compiler: (clang++ version / g++ version)
+- Compiler: (gcc/clang version; MSVC and clang-cl are not supported)
 - Version: (tag or commit hash)
 
 **Reproducing command**

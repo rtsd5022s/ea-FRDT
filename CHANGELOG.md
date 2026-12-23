@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Repository presentation, release assets, and contributor entry points
+
+- **README first screen** now leads with a real terminal demo, three Quick Start
+  commands, and the supported-format table; platform and compiler restrictions
+  moved below the build matrix. CI matrix table corrected to the four current
+  jobs (`linux-gcc`, `linux-clang`, `windows-clang64`, `windows-ucrt64-gcc`).
+- **Real-output terminal snapshot**: `assets/demo-terminal.svg` is rendered
+  directly from the captured `--lang en 0 -m f32 --steps 3` output.
+- **Linux static release binary**: `linux-gcc` CI job now compiles, self-tests,
+  and uploads `ea-FRDT-linux-x86_64` (`-Os -flto -static -s`).
+- **Release packaging**: Windows release binary packed as a `.zip`, Linux static
+  binary compressed as `.gz`, and `SHA256SUMS` published alongside them.
+- **Community/contributor entry points**: added `SUPPORT.md`, `ROADMAP.md`,
+  `.github/ISSUE_TEMPLATE/config.yml`, a welcome GitHub Discussion, and fixed
+  stale `clang++`/`g++` compiler labels in existing issue templates.
+
 ## v1.0.7 (2026-12-23)
 
 ### Dynamic worker pool, `-j ALL`, process sleep and per-thread summary

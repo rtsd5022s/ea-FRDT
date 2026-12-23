@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions — Q&A, ideas, and general feedback
+    url: https://github.com/rtsd5022s/ea-FRDT/discussions
+    about: Ask usage or build questions, compare results, or propose an idea.
+  - name: Support guide
+    url: https://github.com/rtsd5022s/ea-FRDT/blob/main/SUPPORT.md
+    about: What to include in a report and where to ask.
+  - name: Roadmap
+    url: https://github.com/rtsd5022s/ea-FRDT/blob/main/ROADMAP.md
+    about: Current priorities, candidates under evaluation, and non-goals.

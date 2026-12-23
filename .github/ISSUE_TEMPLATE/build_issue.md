@@ -7,7 +7,7 @@ labels: build
 
 **Environment**
 - OS: (Windows / Linux)
-- Compiler: (clang++ version / g++ version)
+- Compiler: (gcc/clang version; MSVC and clang-cl are not supported)
 - Architecture: (x86_64 / arm64 / other)
 - On Windows: are you using MSYS2 **clang64**? (MSVC and LLVM's default windows-msvc clang are rejected by design.)
 

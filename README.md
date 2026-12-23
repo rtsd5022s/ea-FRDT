@@ -4,17 +4,73 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![C23](https://img.shields.io/badge/C-23-blue.svg)](CMakeLists.txt)
 
-> **Platform note:** Prebuilt binary is Windows x86_64 only. CI builds on Linux (GCC + Clang) and Windows (MSYS2 clang64). **Other platforms (macOS, BSD, ARM Linux, RISC-V) have never been tested — if you hit a compile error or runtime bug there, open a PR.**
->
-> **Compiler:** C23, single language. GCC 13+ or Clang 16+. **MSVC is not supported and is intentionally excluded** — CMake hard-fails on it. The codebase is plain C23 with hand-rolled 128/256-bit integer helpers (`fw_u128`, `fw_u256`); no compiler bignum extension, no C++ compiler, no C++ runtime, no `extern "C"` shims.
->
-> **Windows:** MSYS2 **clang64** (Clang, lld) and **ucrt64** (GCC) are both CI-gated builds; clang64 yields the smaller static binary.
+**ea-FRDT** (Floating-point Rigorous Devil Test) is a zero-dependency C23 command-line tool that walks 17 binary and decimal floating-point formats (IEEE 754 fp128, x87 80-bit, BID/DPD decimal) through ULP and overflow/underflow boundaries using pure-integer arithmetic.
 
-**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations in pure integer arithmetic, and a dynamic worker-pool stress mode: each thread runs one format task at a time, claims the next as soon as it finishes, and never waits for a format barrier.
+## Demo
 
-This is not a benchmark that reports GFLOPS. It is a walking tool: it starts from a value, applies a fixed step (multiply by a factor, multiply by `1 + 1 ULP`, add `1 ULP`, or subtract `1 ULP`), and prints the result at every step (or stays silent in quiet mode) until the format can no longer represent the number. The point is to see exactly at which step, with which hex pattern, and after how many operations a given format breaks.
+Real output from the v1.0.7 release binary (Clang 23.1.3, Intel i7-6700; timing varies by machine):
 
-**Build philosophy:** smallest static binary first — the release build weighs in at ~126 KB on Windows (Clang `-Oz` + ThinLTO + `-static` + section GC + symbol strip, zero external DLLs). No GUI, no third-party runtime, no telemetry, no GPU path, and no C++ standard library to drag in.
+```text
+$ ./ea-FRDT --lang en 0 -m f32 --steps 3
+
+ea-FRDT 1.0.7 · C23 integer core
+Clang 23.1.3 · Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
+8 logical / 4 physical threads · high-resolution timer
+--------------------------------------------------------------------------
+
+▌ engine ────────────────────────────
+  format         FP32 (f32) · binary · 4 B/step
+  layout         1 + 8 + 23 bits · bias 127
+  range          max 3.402823e+38 · min 1.401298e-45
+  precision      24-bit significand · 7.22 decimal digits
+  start          default 1.0 · 1.000000e0 · 0x3F800000
+  factor         1.020000e0 (step multiply factor, raw double 1.02)
+  limits         timeout 0 s · refresh every step · delay 0.000 ms
+
+[               0/3] FP32   = 1.000000e0      0.000 ms           - steps/s    0%
+[               1/3] FP32   = 1.020000e0      0.036 ms      27.8 K steps/s   33%
+[               2/3] FP32   = 1.040400e0      0.391 ms       5.1 K steps/s   67%
+[               3/3] FP32   = 1.061208e0      0.983 ms       3.1 K steps/s  100%
+
+▌ summary ────────────────────────────
+  steps          3
+  reason         fixed-steps
+  final          1.061208e0  (step cap reached)
+  wall           0.983 ms · 3.1 K steps/s
+TOTAL 3 steps · fixed-steps · wall 0.983 ms
+```
+
+A rendered terminal snapshot of the same output is in [assets/demo-terminal.svg](assets/demo-terminal.svg).
+
+## Quick start
+
+```bash
+# 1. One format, quiet, walk f32 from 1.0 until overflow/underflow
+./ea-FRDT --lang en 0 -m f32 -q
+
+# 2. Dynamic worker pool, two formats, per-thread summary after completion
+./ea-FRDT --lang en 0 -m all --only f32,dec32 --steps 1000 -y --thread-summary
+
+# 3. Full bilingual help and JSON output
+./ea-FRDT --lang en -h
+./ea-FRDT --lang en 0 -m dec64 --steps 5 --json
+```
+
+`--lang en` forces English display; use `--lang zh` for Chinese.
+
+Prebuilt Windows and Linux static binaries are attached to [Releases](https://github.com/rtsd5022s/ea-FRDT/releases); build from source with CMake or the raw `cc` commands under [Build](#build).
+
+## Supported formats
+
+| Group | Formats | Notes |
+|---|---|---|
+| Binary (integer) | `f16`/`fp16` `f32`/`fp32` `f64`/`fp64` | IEEE binary16/32/64 stepped on an integer significand; only the start value enters as `double` |
+| Bit-level (hand-rolled) | `fp4` `fp6` `fp8-e4m3` `fp8-e5m2` `bf16` `tf32` | Software simulation, parameterized E/M/bias |
+| Pure software | `x87` `fp128` | 80-bit x87 extended and 128-bit binary128, pure integer arithmetic; no libquadmath |
+| Decimal BID | `dec32` `dec64` `dec128` | IEEE 754-2008 binary integer decimal; dec128 uses hand-rolled `fw_u256` |
+| Decimal DPD | `dpd32` `dpd64` `dpd128` | IEEE 754-2008 densely packed decimal; real pack→unpack self-check |
+
+`-m all` runs a default chain of 13 of 17 formats (excludes DPD32/64/128 and dec128 — they are pure software and much slower). Add them explicitly with `--only dpd32,dpd64,dpd128,dec128`. The confirmation gate appears only in `-m all`: DPD/dec128 raises a red `[!!!]`; other cases (infinite loop without timeout, tiny factor) raise a yellow `[!]`. Press `y` within 10 s to continue; single-format mode skips the gate.
 
 ## Documentation
 
@@ -137,15 +193,22 @@ Do not link `libstdc++` / `libc++` anywhere: the tree contains no C++ translatio
 
 ### Build matrix in CI
 
-GitHub Actions (`.github/workflows/ci.yml`) builds and smoke-tests on three targets:
+GitHub Actions (`.github/workflows/ci.yml`) builds and smoke-tests on four targets:
 
 | Job | OS | Compiler |
 |---|---|---|
-| `build-linux-gcc` | ubuntu-latest | gcc (system, `-std=c23`) |
-| `build-linux-clang` | ubuntu-latest | clang (system, `-std=c23`) |
-| `build-windows-clang` | windows-latest | clang (MSYS2 clang64, `-std=c23`) |
+| `linux-gcc` | ubuntu-24.04 | gcc (system, `-std=c23`) |
+| `linux-clang` | ubuntu-24.04 | clang (system, `-std=c23`) |
+| `windows-clang64` | windows-latest | clang (MSYS2 clang64, `-std=c23`) |
+| `windows-ucrt64-gcc` | windows-latest | gcc (MSYS2 ucrt64, `-std=c23`) |
 
-No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, and RISC-V are not in CI and have never been tested** — if you get it building there, open a PR.
+No `-Werror`; compiler warnings do not fail the job. The `linux-gcc` job also compiles and smoke-tests a static `ea-FRDT-linux-x86_64` release binary; `windows-clang64` uploads the static Windows executable. **macOS, BSD, ARM Linux, and RISC-V are not in CI and have never been tested** — if you get it building there, open a PR.
+
+### Platform and compiler support
+
+- **Prebuilt binaries:** Windows x86_64 and Linux x86_64 static executables are attached to Releases (Windows in a `.zip`, Linux as a gzip-compressed binary). Other platforms have never been tested.
+- **Compiler:** C23, single language. GCC 13+ or Clang 16+. **MSVC is not supported and is intentionally excluded** — CMake hard-fails on it. The codebase is plain C23 with hand-rolled 128/256-bit integer helpers (`fw_u128`, `fw_u256`); no compiler bignum extension, no C++ compiler, no C++ runtime, no `extern "C"` shims.
+- **Windows:** MSYS2 **clang64** (Clang, lld) and **ucrt64** (GCC) are both CI-gated builds; clang64 yields the smaller static binary.
 
 ## Quick start
 
@@ -175,18 +238,6 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 # only fp32 and fp64 in all-mode, refresh monitor every 500 ms
 ./ea-FRDT 0 -m all --only fp32,fp64 -r 500
 ```
-
-## Supported formats
-
-| Group | Formats | Notes |
-|---|---|---|
-| Binary (integer) | `f16`/`fp16` `f32`/`fp32` `f64`/`fp64` | IEEE binary16/32/64 stepped on an integer significand; only the start value enters as `double` |
-| Bit-level (hand-rolled) | `fp4` `fp6` `fp8-e4m3` `fp8-e5m2` `bf16` `tf32` | Software simulation, parameterized E/M/bias |
-| Pure software | `x87` `fp128` | 80-bit x87 extended and 128-bit binary128, pure integer arithmetic; no libquadmath |
-| Decimal BID | `dec32` `dec64` `dec128` | IEEE 754-2008 binary integer decimal; dec128 uses hand-rolled `fw_u256` |
-| Decimal DPD | `dpd32` `dpd64` `dpd128` | IEEE 754-2008 densely packed decimal; real pack→unpack self-check |
-
-`-m all` runs a default chain of 13 of 17 formats (excludes DPD32/64/128 and dec128 — they are pure software and much slower). Add them explicitly with `--only dpd32,dpd64,dpd128,dec128`. The confirmation gate appears only in `-m all`: DPD/dec128 raises a red `[!!!]`; other cases (infinite loop without timeout, tiny factor) raise a yellow `[!]`. Press `y` within 10 s to continue; single-format mode skips the gate.
 
 ## Command-line reference
 
@@ -335,10 +386,21 @@ docs/      paired CN/EN documentation
 libeafrdt/ optional C-ABI shared library (DLL) + C ABI/CLI/test sources
 backup/    the retired C++23 implementation, kept for reference and bit-parity diffing
 tests/     contract, endian, raw-dump and CLI verifiers
-.github/workflows/ci.yml   Build + smoke test (Linux GCC, Linux Clang, Windows Clang)
+assets/    logo sources and the real-output terminal snapshot (demo-terminal.svg)
+.github/workflows/ci.yml   Build + smoke test (Linux GCC, Linux Clang, Windows clang64, Windows ucrt64 GCC)
 CMakeLists.txt   project(ea_FRDT LANGUAGES C), C_STANDARD 23
+SUPPORT.md  where to ask and what to include in a report
+ROADMAP.md  current priorities, candidates, and non-goals
 LICENSE    MIT
 ```
+
+## Community and support
+
+- **Questions, build help, result comparisons:** [GitHub Discussions](https://github.com/rtsd5022s/ea-FRDT/discussions) ([welcome post](https://github.com/rtsd5022s/ea-FRDT/discussions/2))
+- **Bug reports and feature requests:** [Issues](https://github.com/rtsd5022s/ea-FRDT/issues/new/choose) — templates ask for OS, CPU, gcc/clang version, commit/version, command, and output
+- **Reporting guide:** [SUPPORT.md](SUPPORT.md)
+- **Roadmap and non-goals:** [ROADMAP.md](ROADMAP.md)
+- **Security issues:** follow [SECURITY.md](SECURITY.md), do not open a public issue
 
 ## License
 

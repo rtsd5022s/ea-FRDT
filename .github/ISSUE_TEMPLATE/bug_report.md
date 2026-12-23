@@ -8,7 +8,7 @@ labels: bug
 **Environment**
 - OS: (Windows / Linux / other)
 - CPU: (e.g. Intel i7-6700, AMD Ryzen 7 5800X)
-- Compiler: (clang++ version / g++ version; MSVC is not supported and will be closed)
+- Compiler: (gcc/clang version; MSVC and clang-cl are not supported and will be closed)
 - Version: (tag or commit hash)
 
 **Command line**

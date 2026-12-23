@@ -101,6 +101,24 @@ jobs:
           PY: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
         run: bash tests/ci_smoke.sh
 
+      - name: Build Linux static release binary
+        if: matrix.name == 'linux-gcc'
+        run: |
+          cc -std=c23 -Os -flto -ffunction-sections -fdata-sections \
+             -Wl,--gc-sections -static -s -Iinclude src/*.c \
+             -o build-ci/ea-FRDT-linux-x86_64 -lm -lpthread
+          file build-ci/ea-FRDT-linux-x86_64
+          ./build-ci/ea-FRDT-linux-x86_64 --self-test
+          ./build-ci/ea-FRDT-linux-x86_64 --lang en 0 -m f32 --steps 3 --json | head -c 200
+
+      - name: Upload Linux static binary
+        if: matrix.name == 'linux-gcc'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ea-FRDT-linux-x86_64
+          path: build-ci/ea-FRDT-linux-x86_64
+          retention-days: 14
+
       - name: Upload Windows binary
         if: runner.os == 'Windows' && matrix.msys == 'clang64'
         uses: actions/upload-artifact@v4
