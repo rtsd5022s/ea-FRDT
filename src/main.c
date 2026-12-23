@@ -580,7 +580,7 @@ static void print_help(void) {
     printf("  -a/--start <V|min-normal|max-finite>   -k/--factor <F>   -g/--step x1.02|mululp|addulp|subulp\n");
     printf("  -f/--fmt eng|sci|full   -d/--digits N   --showbits hex|bin|off   -r/--refresh MS\n");
     printf("  -t/--timeout S   --max-seconds S   -l/--loop N   --steps N   --sample-window MS\n");
-    printf("  -j/--jobs 1,3   --only f32,dec32   -q/--quiet   --json   -y/--yes\n");
+    printf("  -j/--jobs 1,3|1-4   --only f32,dec32   -q/--quiet   --json   -y/--yes\n");
     printf("%s\n", fw_tr("  （-j 按格式指定 worker 数，缺省 1，上限为逻辑核数；结果按格式汇总）",
                          "  (-j sets workers per format, default 1, capped at logical cores; rows aggregate)"));
     printf("  --compare <baseline.json>   --pairwise <A,B>   --probe boundaries\n");
@@ -785,18 +785,44 @@ static void worker_main(void *p) {
     if (w->running) atomic_fetch_sub(w->running, 1);
 }
 
+/* Parse `-j` / `--jobs`: comma-separated counts or inclusive ranges (a-b),
+ * matched positionally to the chain formats. `1-4` expands to 1,2,3,4; values
+ * <= 0 fall back to 1 and values above the logical core count are capped.
+ * Returns the number of entries written, 0 for an empty spec, or -1 when the
+ * spec is malformed. */
 static int parse_jobs(const char *spec, int hw, int *out, int cap) {
     for (int i = 0; i < cap; ++i) out[i] = 1;
     if (!spec || !*spec) return 0;
     int n = 0;
     const char *p = spec;
-    while (*p && n < cap) {
+    while (*p) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (n >= cap) break;
         char *end = NULL;
-        long v = strtol(p, &end, 10);
-        if (end == p) break;
-        out[n++] = v > 0 ? (int)v : 1;
-        if (*end == ',') p = end + 1;
-        else break;
+        long a = strtol(p, &end, 10);
+        if (end == p) return -1;
+        p = end;
+        while (*p == ' ' || *p == '\t') ++p;
+        long b = a;
+        if (*p == '-') {
+            ++p;
+            while (*p == ' ' || *p == '\t') ++p;
+            char *e2 = NULL;
+            b = strtol(p, &e2, 10);
+            if (e2 == p || b < a) return -1;
+            p = e2;
+            while (*p == ' ' || *p == '\t') ++p;
+        }
+        for (long v = a; n < cap; ++v) {
+            out[n++] = v > 0 ? (int)v : 1;
+            if (v == b) break;
+        }
+        if (*p == ',') {
+            ++p;
+            continue;
+        }
+        if (*p == '\0') break;
+        return -1;
     }
     for (int i = 0; i < cap; ++i)
         if (out[i] > hw && hw > 0) out[i] = hw;
@@ -960,6 +986,11 @@ static int run_all(void) {
     }
     int jobs[32];
     int njobs = parse_jobs(g_opt.jobs_spec, fw_logical_cores(), jobs, n > 0 ? n : 1);
+    if (njobs < 0) {
+        cui_error(fw_tr("错误：--jobs 规格无效（逗号分隔的计数或闭区间范围，如 1,3 或 1-4）",
+                        "error: invalid --jobs spec (comma-separated counts or inclusive ranges, e.g. 1,3 or 1-4)"));
+        return 2;
+    }
     if (njobs == 0) {
         for (int i = 0; i < n; ++i) jobs[i] = 1;
     }

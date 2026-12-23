@@ -93,7 +93,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 115,200 bytes (about 113 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
+clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 115,712 bytes (about 113 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
 
 ## Quick start
 
@@ -182,7 +182,7 @@ The default `-m all` chain has 13 of 17 formats: DPD32/64/128 and Dec128 are exc
 | Flag | Meaning |
 |---|---|
 | `-m all` | Format-serial mode: the chain advances one format at a time, and the next format starts only after every worker of the current one has finished. On a terminal the live block names the current format and draws one line per thread (steps, current value, elapsed, steps/s), then is replaced by the table when all formats end; with stdout redirected the block is off and rows print at the end. |
-| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; those workers run in parallel only inside their own format slice, and hard pinning is on by default: worker k of each format is bound to `(base+k) % logical_cores`, base 0 unless `--pin <core>` shifts it. |
+| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; inclusive ranges work too (`-j 1-4` equals `1,2,3,4`, mixed forms accepted); descending or truncated ranges exit 2; those workers run in parallel only inside their own format slice, and hard pinning is on by default: worker k of each format is bound to `(base+k) % logical_cores`, base 0 unless `--pin <core>` shifts it. |
 | `--only <formats>` / `--modes <formats>` | Subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Seconds; `0` = until termination (default). |
 | `-l <n>` / `--loop <n>` | `1` default (`0`→1), `-1` infinite, `>1` repeats (cap 1,000,000). |

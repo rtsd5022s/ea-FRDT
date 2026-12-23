@@ -2,6 +2,18 @@
 
 ## v1.0.7 (2026-12-23)
 
+### `-j` accepts inclusive ranges
+
+- `-j 1-4` now expands to `1,2,3,4` for the first four formats. Previously the
+  parser stopped at `-`, so `-j 1-4` only set the first format to 1 and silently
+  left the rest at 1 too. Comma-separated counts still work and ranges can be
+  mixed in (`-j 1-3,2`); values above the logical core count are still capped
+  and entries beyond the chain length are ignored.
+- A descending or truncated spec (`4-1`, `1-`, non-numeric) now exits 2 with an
+  error instead of silently falling back to the defaults.
+- Contract checks grew to 107: M25 verifies `-j 1-4` on a four-format chain
+  produces `workers:[1,2,3,4]`, M26 checks a descending range exits 2.
+
 ### `-m all` hard-pins every worker by default
 
 - **Hard pinning is now the default in `-m all`** instead of an opt-in `--pin`.

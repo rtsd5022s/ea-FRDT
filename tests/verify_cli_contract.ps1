@@ -316,6 +316,16 @@ $m23p = $m23t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
 Check ($ec -eq 0 -and $m23p.Contains('强绑核')) "M23 all-mode hard-pins workers by default and announces the mapping"
 Check ($m23p -match 'FP16\s+w1/2\s+c00\s' -and $m23p -match 'FP16\s+w2/2\s+c01\s' -and $m23p -notmatch 'c00\*|c01\*') "M24 pinned worker rows stay on their cores with no mismatch mark"
 
+# M25-M26: -j accepts inclusive ranges (a-b) as well as comma-separated counts.
+$m25 = Join-Path $TmpDir 'm25.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f16,f64,fp128','-j','1-4','--steps','1','-q','--json') $m25 (Join-Path $TmpDir 'm25.err')
+$m25t = if (Test-Path $m25) { Get-Content $m25 -Raw } else { '' }
+$m25w = ''
+if ($m25t) { try { $m25w = ((($m25t | ConvertFrom-Json).workers) -join ',') } catch { $m25w = 'parse-error' } }
+Check ($ec -eq 0 -and $m25w -eq '1,2,3,4') "M25 -j 1-4 expands to an inclusive per-format range (workers=$m25w)"
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','4-1','--steps','1','-q') (Join-Path $TmpDir 'm26.out') (Join-Path $TmpDir 'm26.err')
+Check ($ec -eq 2) "M26 descending or malformed -j range exits 2 (got $ec)"
+
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
 exit 0

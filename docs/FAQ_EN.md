@@ -96,7 +96,7 @@ FP4 → FP6 → FP8E4M3 → FP8E5M2 → FP16 → BF16 → TF32 → FP32 → Dec3
 **A: It walks the chain one format at a time: the current format gets `-j` workers (1 by default, single-threaded) and the next format starts only after every worker of the current one has been joined; the default shape is one thread finishing one format before the next gets its turn. Workers are value-copied, no shared mutable state, no locks.**
 
 ### Q: `-j` syntax?
-**A: Worker counts per format, in chain order: `-j 3` = 3 for the first format and 1 for the rest; `-j 1,3` in order; non-positive values fall back to 1, values above the logical core count are capped, extra entries are ignored; omitted = 1 per format. Core pinning is `--pin`, not `-j`.**
+**A: Worker counts per format, in chain order: `-j 3` = 3 for the first format and 1 for the rest; `-j 1,3` in order; `-j 1-4` is an inclusive range equal to `-j 1,2,3,4` (mixed forms like `1-3,2` work); non-positive values fall back to 1, values above the logical core count are capped, extra entries are ignored; a descending or truncated range (`4-1`, `1-`) exits 2; omitted = 1 per format. Core pinning is `--pin` (`-m all` is already hard-pinned by default), not `-j`.**
 
 ### Q: How do several workers of one format run?
 **A: They walk the same deterministic chain (equal steps, summed in the row) and run in parallel only inside that format's own slot; the next format begins after all of them finish, so at most `min(-j value, logical cores)` threads exist at once.**
