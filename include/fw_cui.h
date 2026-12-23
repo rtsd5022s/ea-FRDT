@@ -11,7 +11,8 @@ void cui_kv(const char *key, const char *value);
 void cui_kv_note(const char *key, const char *value, const char *note);
 void cui_note(const char *text);
 void cui_ok(const char *text);
-void cui_warn(const char *text);      /* stderr, [!!!] prefix */
+void cui_warn(const char *text);      /* stderr, yellow [!!!] prefix */
+void cui_warn_red(const char *text);  /* stderr, red [!!!] prefix */
 void cui_error(const char *text);     /* stderr, [ERR] prefix */
 void cui_clear_line(void);
 void cui_table_header(void);

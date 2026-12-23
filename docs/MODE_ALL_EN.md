@@ -112,7 +112,7 @@ Anything else — another key, or no key — prints `已取消` / `cancelled` an
 
 | Option | Why |
 |---|---|
-| `--boost` / `--preset iron` | per-process scheduling tweaks belong to single-format runs |
+| `--boost` / `--preset iron` | per-thread boost / thermal preset belong to single-format runs (process-wide `--priority` still works) |
 | `--dump-events <jsonl>` | one event stream cannot carry N interleaved walks |
 | `--dump-raw` | record widths differ per format; the file is discarded with a note |
 | `-l -1` | no monitor to interrupt |
@@ -122,6 +122,8 @@ Anything else — another key, or no key — prints `已取消` / `cancelled` an
 This mode **hard-pins its threads by default**; it is not an opt-in switch. Worker k of each format (k from 0) binds to logical core `(base + k) % logical_cores`, each worker calling `fw_set_thread_affinity` before its walk and `fw_restore_thread_scheduling` putting the full mask back on exit. `base` defaults to `0` — with the default one worker per format, every format of the chain sits on logical core 0, the core column reads `c00` throughout and the step rate no longer jumps with migration; with `-j 2` workers 1 and 2 sit on `c00` and `c01`, and every format reuses that mapping. `--pin <base>` only shifts the base to the given core (out of range is an error, exit 2). Windows uses `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`; a failed bind is not an error — the live block marks that row's core with `*`. The startup note always prints `hard pinning: worker k of each format -> core (base+k) mod N, fixed per thread, released on exit`.
 
 `--boost` and `--preset iron` stay rejected: N workers all raised to `THREAD_PRIORITY_TIME_CRITICAL` would starve the UI threads of the whole machine, and that is not a risk a bulk flag should take on the user's behalf.
+
+Process-wide `--priority <level>` is not rejected: it applies to the whole process (every worker of the current format included) identically in single-format and `-m all` runs; `high` / `realtime` print a red `[!!!]` warning on stderr first, and a refused OS call warns in yellow and continues.
 
 `--dump <file>` is accepted but writes only the 256-byte schema-v2 header (record count 0) plus a note: records of different widths cannot be interleaved in one stream. Use single-format mode for record-level dumps.
 

@@ -112,7 +112,7 @@ ea-FRDT 0 -m all --only f32 -l 3 -q --json  → "steps":13443   （3 × 4481）
 
 | 选项 | 原因 |
 |---|---|
-| `--boost` / `--preset iron` | 进程级调度调整属于单格式运行 |
+| `--boost` / `--preset iron` | 单格式线程提级 / 散热预设属于单格式运行（进程级 `--priority` 仍可用） |
 | `--dump-events <jsonl>` | 一条事件流无法承载 N 条交织的遍历 |
 | `--dump-raw` | 各格式记录宽度不同；文件会被丢弃并给出提示 |
 | `-l -1` | 没有可中断的监视器 |
@@ -122,6 +122,8 @@ ea-FRDT 0 -m all --only f32 -l 3 -q --json  → "steps":13443   （3 × 4481）
 本模式**默认就强绑线程**，不是可选开关：每种格式的第 k 个 worker（k 从 0 起）绑定到逻辑核 `(base + k) % 逻辑核数`，由 worker 自己在进链前调用 `fw_set_thread_affinity`，退出前 `fw_restore_thread_scheduling` 铺回全掩码。`base` 默认是 `0`——默认每格式 1 个 worker 时，整条链每个格式都钉在逻辑核 0 上，行里的核号稳定为 `c00`、步率不再随迁移乱跳；`-j 2` 时第 1、2 个 worker 分别钉在 `c00`、`c01`，每个格式都复用这套映射。`--pin <base>` 只是把起点 `base` 挪到指定核（越界直接报错 exit 2）。Windows 走 `SetThreadAffinityMask`，Linux 走 `pthread_setaffinity_np`；绑不上不报错，实时块的核号会带 `*` 暴露这一点。启动提示固定打印一行「强绑核：每格式 worker k → 逻辑核 (base+k) mod N，逐线程固定，结束复位」。
 
 `--boost` 与 `--preset iron` 仍然拒绝：N 个 worker 同时提到 `THREAD_PRIORITY_TIME_CRITICAL` 会把整机 UI 线程挤掉，这个风险不该由一个批量开关替用户承担。
+
+进程级 `--priority <level>` 不属于被拒选项：它作用于整个进程（包含当前格式的全部 worker），单格式与 `-m all` 一致；`high` / `realtime` 会先在 stderr 打红色 `[!!!]` 警告，平台拒绝时黄色告警后继续运行。
 
 `--dump <file>` 允许但只写 256 字节 schema v2 头部（记录数 0），并附一条提示：不同宽度的记录无法在同一流里交织。需要记录级 dump 请用单格式模式。
 

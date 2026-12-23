@@ -57,6 +57,11 @@ void cui_warn(const char *text) {
     fprintf(stderr, "%s[!!!] %s%s\n", C_YELLOW, text, C_RST);
 }
 
+void cui_warn_red(const char *text) {
+    fflush(stdout);
+    fprintf(stderr, "%s[!!!] %s%s\n", C_RED, text, C_RST);
+}
+
 void cui_error(const char *text) {
     fflush(stdout);
     fprintf(stderr, "%s[ERR] %s%s\n", C_RED, text, C_RST);

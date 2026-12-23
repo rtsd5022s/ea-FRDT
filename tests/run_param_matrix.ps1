@@ -359,6 +359,40 @@ Expect-Exit2 'all --dump-events rejected' @('0','-m','all','--dump-events',(Join
 Expect-Exit2 'all -l -1 rejected' @('0','-m','all','-l','-1','--steps','1','-q','-y')
 End-Group
 
+Begin-Group 'priority'
+$hadPSStyle = $null -ne (Get-Variable PSStyle -ErrorAction SilentlyContinue)
+if ($hadPSStyle) { $oldRender = $PSStyle.OutputRendering; $PSStyle.OutputRendering = 'Ansi' }
+$prioLevels = @('low','below-normal','normal','above-normal','high','realtime')
+foreach ($lv in $prioLevels) {
+    $ec = Invoke-Cli @('0','-m','f32','--priority',$lv,'--steps','1','-q','--json')
+    $j = Read-Json $script:so
+    Check ($ec -eq 0 -and $j -and $j.steps -eq 1) "priority $lv single-format accepted (ec=$ec)"
+    if ($lv -eq 'high' -or $lv -eq 'realtime') {
+        $eraw = if (Test-Path -LiteralPath $script:se) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($script:se)) } else { '' }
+        Check ($eraw.Contains("$([char]27)[31m") -and $eraw.Contains('[!!!]') -and $eraw.Contains('不稳定')) "priority $lv emits red instability warning"
+    }
+}
+foreach ($pair in @(@('--prio','low'), @('--process-priority','above_normal'), @('--priority','HIGH'))) {
+    $ec = Invoke-Cli @('0','-m','f32',$pair[0],$pair[1],'--steps','1','-q','--json')
+    $j = Read-Json $script:so
+    Check ($ec -eq 0 -and $j -and $j.steps -eq 1) "priority alias $($pair[0]) $($pair[1]) accepted (ec=$ec)"
+}
+Expect-Exit2 'priority invalid level' @('0','-m','f32','--priority','turbo','--steps','1','-q')
+Expect-Exit2 'priority numeric level' @('0','-m','f32','--priority','0','--steps','1','-q')
+Expect-Exit2 'priority missing value' @('0','-m','f32','--priority')
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','2','--priority','low','--steps','1','-q','--json','-y')
+$j = Read-Json $script:so
+Check ($ec -eq 0 -and $j -and @($j.formats).Count -eq 1) "priority low works with -m all (ec=$ec)"
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','2','--priority','high','--steps','1','-q','--json','-y')
+$j = Read-Json $script:so
+$eraw = if (Test-Path -LiteralPath $script:se) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($script:se)) } else { '' }
+Check ($ec -eq 0 -and $j -and $eraw.Contains("$([char]27)[31m")) "priority high with -m all emits red warning and still runs (ec=$ec)"
+$ec = Invoke-Cli @('--pairwise','dec32,dpd32','--priority','low','--json')
+$j = Read-Json $script:so
+Check ($ec -eq 0 -and $j -and $j.mode -eq 'pairwise' -and $j.match -eq $true) "priority accepted on pairwise path (ec=$ec)"
+if ($hadPSStyle) { $PSStyle.OutputRendering = $oldRender }
+End-Group
+
 Begin-Group 'all-live'
 $oldLive = $env:EAFRDT_LIVE
 $env:EAFRDT_LIVE = '1'

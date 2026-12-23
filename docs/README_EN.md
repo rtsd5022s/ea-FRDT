@@ -93,7 +93,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 116,736 bytes (about 114 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
+clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 119,808 bytes (about 117 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
 
 ## Quick start
 
@@ -191,6 +191,7 @@ The default `-m all` chain has 13 of 17 formats: DPD32/64/128 and Dec128 are exc
 | `--self-test` | Pure-logic preflight (CRC-32 / DPD round-trip / BID bit-width metadata / hex parse / sanitize); prints `CHECKS=n FAILS=n` and exits without stressing. |
 | `--pin <core>` | Bind threads to cores. Single format: this thread (off by default). `-m all`: **hard-pinned by default** — worker k of each format uses `(core+k) % logical_cores`, with the base defaulting to 0 and an explicit value only shifting it. Out-of-range → exit 2; a failed bind degrades to unpinned (live block marks it `*`); affinity is restored on exit. |
 | `--boost` | Single format only: raise thread priority (default off); rejected in `-m all` (exit 2); restored on exit; no-op where unsupported. |
+| `--priority <level>` (aliases `--prio` / `--process-priority`) | Process-wide priority, default `normal` (not touched unless passed); levels `low` / `below-normal` / `normal` / `above-normal` / `high` / `realtime` (case-insensitive; aliases `idle` / `below` / `above` / `rt` also accepted). Windows maps to process priority classes, POSIX to nice 19/10/0/-5/-10, and realtime to `SCHED_RR` priority 1; applies to single-format, `-m all`, `--pairwise` and `--probe`. `high` / `realtime` print a red `[!!!]` warning on stderr (possible system instability/unresponsiveness); if the OS refuses the change a yellow warning is printed and the run continues; unknown/missing value exits 2. |
 | `--max-seconds <s>` | Wall-clock cap independent of `-t` (default `0`=off); expiry still maps to `timeout` (no new reason enum); invalid value exits 2. |
 | `--preset iron` / `--iron` | Single format only: enables boost; 60 s default cap when `--max-seconds` absent; never auto-pins, no temperature readout/auto-throttle (only a `[iron]` stderr advisory); rejected in `-m all` (exit 2). |
 | `--pairwise <A,B>` / `--crosscheck` | Standalone same-start compare (whitelist `dec32,dpd32` / `dec64,dpd64` / `f32,tf32`); prints `MATCH`/`DIFF` on steps/reason; mutually exclusive with walk/concurrency/dump/scheduling switches (exit 2). |

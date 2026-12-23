@@ -22,6 +22,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
@@ -289,6 +290,38 @@ void fw_boost_thread_priority(void) {
     }
     errno = 0;
     if (nice(-5) != -1 || errno == 0) g_priority_applied = true;
+#endif
+}
+
+bool fw_set_process_priority(fw_priority level) {
+#ifdef _WIN32
+    DWORD cls = NORMAL_PRIORITY_CLASS;
+    switch (level) {
+        case FW_PRIO_LOW: cls = IDLE_PRIORITY_CLASS; break;
+        case FW_PRIO_BELOW_NORMAL: cls = BELOW_NORMAL_PRIORITY_CLASS; break;
+        case FW_PRIO_NORMAL: cls = NORMAL_PRIORITY_CLASS; break;
+        case FW_PRIO_ABOVE_NORMAL: cls = ABOVE_NORMAL_PRIORITY_CLASS; break;
+        case FW_PRIO_HIGH: cls = HIGH_PRIORITY_CLASS; break;
+        case FW_PRIO_REALTIME: cls = REALTIME_PRIORITY_CLASS; break;
+    }
+    return SetPriorityClass(GetCurrentProcess(), cls) != 0;
+#else
+    if (level == FW_PRIO_REALTIME) {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.sched_priority = 1;
+        return sched_setscheduler(0, SCHED_RR, &sp) == 0;
+    }
+    int nicev = 0;
+    switch (level) {
+        case FW_PRIO_LOW: nicev = 19; break;
+        case FW_PRIO_BELOW_NORMAL: nicev = 10; break;
+        case FW_PRIO_NORMAL: nicev = 0; break;
+        case FW_PRIO_ABOVE_NORMAL: nicev = -5; break;
+        case FW_PRIO_HIGH: nicev = -10; break;
+        default: nicev = 0; break;
+    }
+    return setpriority(PRIO_PROCESS, 0, nicev) == 0;
 #endif
 }
 

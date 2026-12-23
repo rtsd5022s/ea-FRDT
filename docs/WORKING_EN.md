@@ -114,7 +114,7 @@ typedef struct {
 - The main thread joins the current format's workers, aggregates that row (steps summed, elapsed takes the maximum single walk, reason/value from the worker that ran the most steps), and only then starts the next format.
 - The live block shows one line per thread of the current format only; the main thread polls the worker counter in ≤1 ms slices, redraws a frame every `-r` ms, and joins the instant the format ends so the next format can start.
 - `-l N` repeats the whole chain N times in format order and accumulates; `-l -1` is rejected in this mode because there is no monitor loop to interrupt.
-- `--boost`, `--preset iron` and `--dump-events` are single-format only; `--pin` works in both (ALL mode is hard-pinned by default: worker k of each format gets `(base + k) % logical_cores`, and `--pin` only shifts `base`); `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
+- `--boost`, `--preset iron` and `--dump-events` are single-format only; `--priority` (process-wide, six levels, red stability warning for `high`/`realtime`) works in single-format, ALL, pairwise and probe; `--pin` works in both (ALL mode is hard-pinned by default: worker k of each format gets `(base + k) % logical_cores`, and `--pin` only shifts `base`); `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
 - The process-global progress mirror (`g_result`) is switched off for the run: with N threads of one format there is no single owner, so no thread renders or writes it.
 
 ## 8. Input Validation and Safety

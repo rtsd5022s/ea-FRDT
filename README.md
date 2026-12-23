@@ -245,6 +245,7 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 | `--self-test` | Pure-logic preflight (CRC-32, DPD round-trip, BID metadata). |
 | `--pin <core>` | Bind threads to cores. Single format: this thread (off by default). `-m all`: **hard-pinned by default** — worker k of each format gets `(core+k) % logical_cores`, base 0 unless `--pin <base>` moves it. A failed bind degrades to unpinned and shows `*` in the live block; affinity is restored on exit. |
 | `--boost` | Raise thread priority (single format only). |
+| `--priority <level>` | Process-wide priority: `low` / `below-normal` / `normal` / `above-normal` / `high` / `realtime` (default `normal`; aliases `--prio`, `--process-priority`). Works in single-format, `-m all`, `--pairwise` and `--probe`; `high` / `realtime` print a red stability warning on stderr. |
 | `--max-seconds <s>` | Wall-clock hard cap. |
 | `--preset iron` / `--iron` | Single format: boost + 60 s wall cap. |
 | `--pairwise <A,B>` | Same-start compare (whitelisted pairs). |

@@ -2,6 +2,27 @@
 
 ## v1.0.7 (2026-12-23)
 
+### Process priority flag
+
+- Added `--priority <level>` (aliases `--prio`, `--process-priority`) for a
+  process-wide priority distinct from the single-thread `--boost`: six levels
+  `low`, `below-normal`, `normal`, `above-normal`, `high`, `realtime`
+  (case-insensitive, with `idle`/`below`/`above`/`rt` aliases). Default is
+  `normal`, and passing no flag leaves the inherited process priority untouched.
+  Windows maps to `SetPriorityClass` (Idle / BelowNormal / Normal / AboveNormal /
+  High / Realtime); POSIX maps to `setpriority` nice 19/10/0/-5/-10 and uses
+  `SCHED_RR` priority 1 for `realtime`.
+- `high` and `realtime` print a red `[!!!]` warning on stderr about possible
+  system instability (and unresponsiveness for `realtime`); stdout stays
+  machine-readable for `--json`. If the OS refuses the change, a yellow warning
+  is printed and the run continues at the current priority. Unknown levels or a
+  missing value exit 2 with empty stdout.
+- Works in single-format, `-m all`, `--pairwise` and `--probe`; `--boost` /
+  `--preset iron` keep their single-format restriction.
+- Tests: contract checks grew to 118 (H7 plus M29–M36 cover six levels, aliases,
+  red stderr bytes, pure JSON stdout, invalid/missing values, `-m all` and
+  pairwise paths); `run_param_matrix.ps1` grew to 416 checks.
+
 ### `-j` accepts inclusive ranges
 
 - `-j 1-4` now expands to `1,2,3,4`. Previously the parser stopped at `-`, so
@@ -27,11 +48,11 @@
 - **`--probe boundaries` now rejects `-m all`** (standalone-mode gate matched the
   docs), and **`--lang` rejects anything outside `zh`/`en`** instead of silently
   falling back to Chinese.
-- Added `tests/run_param_matrix.ps1` (399 checks: all 17 formats/aliases, all 5
+- Added `tests/run_param_matrix.ps1` (399 checks at the time: all 17 formats/aliases, all 5
   step modes per format, starts/factors, display/format/bits/lang, controls,
   invalid-argument guards, pairwise/probe/dump/compare/events, `-m all -j`
   expansion/carry-on and live output) and wired it into `run_tests.ps1` step 6b.
-- Contract checks grew to 109: M25 verifies `-j 1-4` on a four-format chain
+- Contract checks grew to 109 at the time: M25 verifies `-j 1-4` on a four-format chain
   produces `workers:[1,2,3,4]`, M26 checks a descending range and a dangling
   comma both exit 2, M27 checks `-j 4` yields `[4,4]`, M28 checks `-j 1-4` on a
   five-format chain yields `[1,2,3,4,4]`.

@@ -20,6 +20,17 @@ int fw_current_cpu(void);  /* logical CPU this thread runs on, -1 when unknown *
 bool fw_set_thread_affinity(int core);
 void fw_boost_thread_priority(void);
 void fw_restore_thread_scheduling(void);
+/* Process-wide priority level (Windows process priority class / POSIX nice +
+   SCHED_RR for realtime). Returns false when the OS denies the change. */
+typedef enum {
+    FW_PRIO_LOW = 0,
+    FW_PRIO_BELOW_NORMAL,
+    FW_PRIO_NORMAL,
+    FW_PRIO_ABOVE_NORMAL,
+    FW_PRIO_HIGH,
+    FW_PRIO_REALTIME
+} fw_priority;
+bool fw_set_process_priority(fw_priority level);
 void fw_set_high_res_timer(void);
 void fw_reset_high_res_timer(void);
 void fw_teardown_on_exit(void);

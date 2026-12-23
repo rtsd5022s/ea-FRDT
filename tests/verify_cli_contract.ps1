@@ -113,6 +113,7 @@ Check ($helpTxt.Contains('--preset'))       "H3 help documents --preset iron / -
 Check ($helpTxt.Contains('--pairwise'))     "H4 help documents --pairwise"
 Check ($helpTxt.Contains('--sample-window')) "H5 help documents --sample-window"
 Check ($helpTxt.Contains('--probe'))        "H6 help documents --probe boundaries"
+Check ($helpTxt.Contains('--priority'))     "H7 help documents --priority"
 
 # I. W2 opt-in features (all default-off; natural-termination baseline must stay untouched):
 #    --self-test, --steps fixed cap, single-only --pin guard, --dump-events JSONL trace.
@@ -341,6 +342,57 @@ $m28t = if (Test-Path $m28) { Get-Content $m28 -Raw } else { '' }
 $m28w = ''
 if ($m28t) { try { $m28w = ((($m28t | ConvertFrom-Json).workers) -join ',') } catch { $m28w = 'parse-error' } }
 Check ($ec -eq 0 -and $m28w -eq '1,2,3,4,4') "M28 -j 1-4 carries its last entry to the remaining formats (workers=$m28w)"
+
+# M29-M36: process priority flag (six levels, aliases, red warnings, guards).
+$esc = [char]27
+$m29ok = $true
+foreach ($lv in @('low','below-normal','normal','above-normal','high','realtime')) {
+    $m29 = Join-Path $TmpDir 'm29.out'
+    $ec = Invoke-Cli @('0','-m','f32','--priority',$lv,'--steps','1','-q','--json') $m29 (Join-Path $TmpDir 'm29.err')
+    $m29t = if (Test-Path $m29) { Get-Content $m29 -Raw } else { '' }
+    $m29j = $null
+    if ($m29t) { try { $m29j = $m29t | ConvertFrom-Json } catch { $m29j = $null } }
+    if ($ec -ne 0 -or -not $m29j -or $m29j.steps -ne 1) { $m29ok = $false }
+}
+Check $m29ok "M29 all six --priority levels accepted in single-format JSON"
+$m30ok = $true
+foreach ($pair in @(@('--prio','low'), @('--process-priority','above_normal'), @('--priority','HIGH'))) {
+    $m30 = Join-Path $TmpDir 'm30.out'
+    $ec = Invoke-Cli @('0','-m','f32',$pair[0],$pair[1],'--steps','1','-q','--json') $m30 (Join-Path $TmpDir 'm30.err')
+    if ($ec -ne 0) { $m30ok = $false }
+}
+Check $m30ok "M30 --prio/--process-priority aliases and case-insensitive level accepted"
+$hadPSStyle = $null -ne (Get-Variable PSStyle -ErrorAction SilentlyContinue)
+if ($hadPSStyle) { $oldRender = $PSStyle.OutputRendering; $PSStyle.OutputRendering = 'Ansi' }
+$m31 = Join-Path $TmpDir 'm31.out'
+$m31e = Join-Path $TmpDir 'm31.err'
+$ec = Invoke-Cli @('0','-m','f32','--priority','high','--steps','1','-q','--json') $m31 $m31e
+$m31raw = if (Test-Path $m31e) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($m31e)) } else { '' }
+$m31j = if (Test-Path $m31) { try { (Get-Content $m31 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m31j -and $m31j.steps -eq 1 -and $m31raw.Contains("$esc[31m") -and $m31raw.Contains('[!!!]') -and $m31raw.Contains('不稳定')) "M31 --priority high warns in red on stderr and keeps stdout pure JSON"
+$m32 = Join-Path $TmpDir 'm32.out'
+$m32e = Join-Path $TmpDir 'm32.err'
+$ec = Invoke-Cli @('0','-m','f32','--priority','realtime','--steps','1','-q','--json') $m32 $m32e
+$m32raw = if (Test-Path $m32e) { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($m32e)) } else { '' }
+Check ($ec -eq 0 -and $m32raw.Contains("$esc[31m") -and $m32raw.Contains('realtime') -and $m32raw.Contains('无响应')) "M32 --priority realtime warns in red about system unresponsiveness"
+if ($hadPSStyle) { $PSStyle.OutputRendering = $oldRender }
+$m33 = Join-Path $TmpDir 'm33.out'
+$ec = Invoke-Cli @('0','-m','f32','--priority','turbo') $m33 (Join-Path $TmpDir 'm33.err')
+$m33out = if (Test-Path $m33) { (Get-Item $m33).Length } else { -1 }
+Check ($ec -eq 2 -and $m33out -eq 0) "M33 invalid --priority exits 2 with empty stdout (ec=$ec bytes=$m33out)"
+$m34 = Join-Path $TmpDir 'm34.out'
+$ec = Invoke-Cli @('0','-m','f32','--priority') $m34 (Join-Path $TmpDir 'm34.err')
+$m34out = if (Test-Path $m34) { (Get-Item $m34).Length } else { -1 }
+Check ($ec -eq 2 -and $m34out -eq 0) "M34 missing --priority value exits 2 with empty stdout (ec=$ec bytes=$m34out)"
+$m35 = Join-Path $TmpDir 'm35.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','--priority','low','--steps','1','-q','--json','-y') $m35 (Join-Path $TmpDir 'm35.err')
+$m35j = if (Test-Path $m35) { try { (Get-Content $m35 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m35j -and @($m35j.formats).Count -eq 1) "M35 --priority works together with -m all (ec=$ec)"
+$m36 = Join-Path $TmpDir 'm36.out'
+$m36e = Join-Path $TmpDir 'm36.err'
+$ec = Invoke-Cli @('--pairwise','dec32,dpd32','--priority','low','--json') $m36 $m36e
+$m36j = if (Test-Path $m36) { try { (Get-Content $m36 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m36j -and $m36j.mode -eq 'pairwise' -and $m36j.match -eq $true) "M36 --priority accepted on pairwise path (ec=$ec)"
 
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }

@@ -48,10 +48,13 @@ typedef struct {
     bool quiet;
     bool refresh_explicit;
     int loop_count;
+    fw_priority priority;
+    bool priority_explicit;
 } options;
 
 static options g_opt = {"f32", 0, false, FW_START_DEFAULT, FW_STEP_X102, FW_DISP_ENG, NAN, 1.02, 6,
-                        FW_BITS_OFF, NULL, NULL, NULL, NULL, 0, false, false, 1};
+                        FW_BITS_OFF, NULL, NULL, NULL, NULL, 0, false, false, 1,
+                        FW_PRIO_NORMAL, false};
 
 /* ------------------------------------------------------------------- helpers */
 static int parse_int_arg(const char *s, long long *out) {
@@ -79,6 +82,56 @@ static const char *step_token(fw_step_mode sm) {
 }
 
 static const char *preset_token(void) { return g_iron_preset ? "iron" : "default"; }
+
+static const char *priority_token(fw_priority p) {
+    switch (p) {
+        case FW_PRIO_LOW: return "low";
+        case FW_PRIO_BELOW_NORMAL: return "below-normal";
+        case FW_PRIO_NORMAL: return "normal";
+        case FW_PRIO_ABOVE_NORMAL: return "above-normal";
+        case FW_PRIO_HIGH: return "high";
+        case FW_PRIO_REALTIME: return "realtime";
+    }
+    return "normal";
+}
+
+static bool parse_priority_token(const char *s, fw_priority *out) {
+    char low[32];
+    size_t n = strlen(s);
+    if (n == 0 || n >= sizeof(low)) return false;
+    for (size_t i = 0; i < n; ++i) low[i] = (char)tolower((unsigned char)s[i]);
+    low[n] = '\0';
+    if (!strcmp(low, "low") || !strcmp(low, "idle")) *out = FW_PRIO_LOW;
+    else if (!strcmp(low, "below-normal") || !strcmp(low, "below_normal") ||
+             !strcmp(low, "below") || !strcmp(low, "belownormal")) *out = FW_PRIO_BELOW_NORMAL;
+    else if (!strcmp(low, "normal")) *out = FW_PRIO_NORMAL;
+    else if (!strcmp(low, "above-normal") || !strcmp(low, "above_normal") ||
+             !strcmp(low, "above") || !strcmp(low, "abovenormal")) *out = FW_PRIO_ABOVE_NORMAL;
+    else if (!strcmp(low, "high")) *out = FW_PRIO_HIGH;
+    else if (!strcmp(low, "realtime") || !strcmp(low, "real-time") || !strcmp(low, "rt"))
+        *out = FW_PRIO_REALTIME;
+    else return false;
+    return true;
+}
+
+static void apply_process_priority(void) {
+    if (!g_opt.priority_explicit) return;
+    if (g_opt.priority == FW_PRIO_REALTIME) {
+        cui_warn_red(fw_tr("警告：进程优先级 realtime 过高，可能会导致系统不稳定甚至无响应",
+                           "warning: process priority realtime is extreme and may cause system instability or unresponsiveness"));
+    } else if (g_opt.priority == FW_PRIO_HIGH) {
+        cui_warn_red(fw_tr("警告：进程优先级 high 较高，可能会导致系统不稳定",
+                           "warning: process priority high may cause system instability"));
+    }
+    if (!fw_set_process_priority(g_opt.priority)) {
+        char msg[192];
+        snprintf(msg, sizeof(msg),
+                 fw_tr("警告：无法设置进程优先级为 %s，继续按当前进程优先级运行",
+                       "warning: cannot set process priority to %s; continuing at the current priority"),
+                 priority_token(g_opt.priority));
+        cui_warn(msg);
+    }
+}
 
 static void json_system(fw_sb *sb) {
     char buf[512];
@@ -585,6 +638,7 @@ static void print_help(void) {
                          "  (-j sets workers per format, default 1, capped at logical cores; rows aggregate)"));
     printf("  --compare <baseline.json>   --pairwise <A,B>   --probe boundaries\n");
     printf("  --pin <core>   --boost   --preset iron\n");
+    printf("  --priority low|below-normal|normal|above-normal|high|realtime\n");
     printf("  --dump <file>   --dump-endian little|big   --dump-packed   --dump-raw   --dump-events <jsonl>\n");
     printf("  -lang zh|en   -h/--help   --self-test\n");
 
@@ -1525,6 +1579,20 @@ static int parse_options(int argc, char **argv) {
             g_boost_enabled = true;
             continue;
         }
+        if (!strcmp(a, "--priority") || !strcmp(a, "--prio") || !strcmp(a, "--process-priority")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--priority 需要等级 low|below-normal|normal|above-normal|high|realtime",
+                                "error: --priority needs low|below-normal|normal|above-normal|high|realtime"));
+                return 2;
+            }
+            if (!parse_priority_token(argv[++i], &g_opt.priority)) {
+                cui_error(fw_tr("错误：未知进程优先级（可选 low|below-normal|normal|above-normal|high|realtime）",
+                                "error: unknown process priority (use low|below-normal|normal|above-normal|high|realtime)"));
+                return 2;
+            }
+            g_opt.priority_explicit = true;
+            continue;
+        }
         if (!strcmp(a, "--max-seconds")) {
             long long v = 0;
             if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
@@ -1677,11 +1745,13 @@ int main(int argc, char **argv) {
     }
 
     if (g_opt.pairwise_csv) {
+        apply_process_priority();
         int r = run_pairwise();
         fw_teardown_on_exit();
         return r;
     }
     if (g_opt.probe_target) {
+        apply_process_priority();
         int r = run_probe();
         fw_teardown_on_exit();
         return r;
@@ -1741,6 +1811,8 @@ int main(int argc, char **argv) {
         fw_teardown_on_exit();
         return 2;
     }
+
+    apply_process_priority();
 
     g_json_factor = g_opt.factor;
     g_dump_factor = g_opt.factor;

@@ -80,7 +80,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-libstdc++` 无从谈起；单加 `-static` 即得自包含产物。`-Oz -flto=thin -ffunction-sections -fdata-sections -Wl,--gc-sections -static` 这条 release 链接已做回归验证，Windows 实测 116,736 字节（约 114 KB）。需要微架构定向时加 `-march=x86-64-v2`、`-march=x86-64-v3` 或 `-march=native`。
+clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-libstdc++` 无从谈起；单加 `-static` 即得自包含产物。`-Oz -flto=thin -ffunction-sections -fdata-sections -Wl,--gc-sections -static` 这条 release 链接已做回归验证，Windows 实测 119,808 字节（约 117 KB）。需要微架构定向时加 `-march=x86-64-v2`、`-march=x86-64-v3` 或 `-march=native`。
 
 ## 快速上手
 
@@ -178,6 +178,7 @@ clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-lib
 | `--self-test` | 进入压测前跑纯逻辑自检（CRC-32/DPD 往返/BID 位宽元数据/hex 解析/净化），打印 `CHECKS=n FAILS=n` 后退出。 |
 | `--pin <core>` | 绑定线程到逻辑核。单格式：绑本线程（默认不绑）；`-m all`：**默认强绑核**，每格式第 k 个 worker 用 `(core+k) % 逻辑核数`，不传起点即 0，`--pin <core>` 只改起点。越界 exit 2；绑不上降级为不绑（实时块核号带 `*`）；退出自动复位亲和。 |
 | `--boost` | 仅单格式：提升线程优先级（默认关、不提级）；`-m all` 拒绝（exit 2），退出复位；无提级能力平台为 no-op。 |
+| `--priority <level>`（别名 `--prio` / `--process-priority`） | 进程级优先级，默认 `normal`（不传不改动继承值）；等级 `low` / `below-normal` / `normal` / `above-normal` / `high` / `realtime`（大小写不敏感，另接受 `idle` / `below` / `above` / `rt` 别名）。Windows 映射进程优先级类，POSIX 映射 nice 19/10/0/-5/-10，realtime 用 `SCHED_RR` priority 1；单格式、`-m all`、`--pairwise`、`--probe` 均生效。`high` / `realtime` 在 stderr 打红色 `[!!!]` 警告（可能导致系统不稳定/无响应）；平台拒绝时黄色告警后继续；未知/缺值 exit 2。 |
 | `--max-seconds <s>` | 独立于 `-t` 的墙钟硬上限（默认 `0`=关）；到点仍记 `timeout`（不新增退出原因）；非法值 exit 2。 |
 | `--preset iron` / `--iron` | 仅单格式：开启提级，未给 `--max-seconds` 时默认 60s 墙钟上限；不自动绑核、不读温度、不自动降频，仅 stderr 打 `[iron]` 说明；`-m all` 拒绝（exit 2）。 |
 | `--pairwise <A,B>` / `--crosscheck` | 独立同起点对照（白名单 `dec32,dpd32` / `dec64,dpd64` / `f32,tf32`），按 steps/reason 输出 `MATCH`/`DIFF`；与遍历/并发/dump/调度开关互斥（exit 2）。 |
