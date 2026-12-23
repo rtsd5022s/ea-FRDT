@@ -90,19 +90,19 @@ FP4 → FP6 → FP8E4M3 → FP8E5M2 → FP16 → BF16 → TF32 → FP32 → Dec3
 ### Q: Malicious hex / ANSI escapes?
 **A: Malformed `0x` is rejected; echoed user input passes through `sanitize()` (ESC/C0/DEL stripped) against terminal injection.**
 
-## 6. Format-serial mode
+## 6. Dynamic worker-pool mode
 
 ### Q: What does `-m all` do?
-**A: It walks the chain one format at a time: the current format gets `-j` workers (1 by default, single-threaded) and the next format starts only after every worker of the current one has been joined; the default shape is one thread finishing one format before the next gets its turn. Workers are value-copied, no shared mutable state, no locks.**
+**A: It splits every format into `-j` single-threaded walk tasks (default `-j ALL`), places them in one format-major queue, and lets `min(total tasks, logical cores)` pool threads claim tasks atomically. A thread runs one format task at a time and claims the next when done, never waiting for other formats (no format barrier).**
 
 ### Q: `-j` syntax?
-**A: Worker counts per format, in chain order: `-j 4` = 4 for every format; `-j 3` = 3 for the first format and the last entry (3) carries on to the rest; `-j 1,3` in order; `-j 1-4` is an inclusive range equal to `-j 1,2,3,4` (mixed forms like `1-3,2` work), and when the spec has fewer entries than the chain the last entry carries on to the remaining formats; non-positive values fall back to 1, values above the logical core count are capped, extra entries are ignored; a descending or truncated range (`4-1`, `1-`) exits 2; omitted = 1 per format. Core pinning is `--pin` (`-m all` is already hard-pinned by default), not `-j`.**
+**A: Task copies per format, in chain order: omitted or `all` = all logical cores; `-j 4` = 4 per format; `-j 1,3` in order; `-j 1-4` is an inclusive range equal to `-j 1,2,3,4` (mixed forms like `all,2` / `1-3,2` work); a short spec carries its last entry on; non-positive values fall back to 1, values above logical cores are capped, empty/trailing-comma/malformed specs exit 2. Core pinning is `--pin` (`-m all` is already hard-pinned by default), not `-j`.**
 
-### Q: How do several workers of one format run?
-**A: They walk the same deterministic chain (equal steps, summed in the row) and run in parallel only inside that format's own slot; the next format begins after all of them finish, so at most `min(-j value, logical cores)` threads exist at once.**
+### Q: How do several tasks of one format run?
+**A: Each task walks the same deterministic single-threaded chain (equal steps, summed in the row); all tasks share one dynamic queue and are claimed by pool threads concurrently, with at most `min(total tasks, logical cores)` threads running and no barriers.**
 
 ### Q: Cache-line isolation?
-**A: No. There is no `WorkerSlot` and no `alignas` in the C build: each worker keeps its state on its own stack and only it writes there; results are merged into `agg[]` per format and read once by the main thread after join, so no cache line is contended.**
+**A: No per-task isolation is needed: each pool thread keeps its state on its own stack and each task writes its own `fw_result`/`fw_progress`; the only shared points are the atomic task counter and the spin-lock-protected sampling window.**
 
 ### Q: Ctrl+C?
 **A: The handler calls `fw_teardown_on_exit()` (restores timer resolution and terminal mode) and then `_Exit(130)`: no flag, no waiting for workers, no summary table, no result record.**

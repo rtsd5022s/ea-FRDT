@@ -94,28 +94,28 @@ loop:
 
 `fw_u128`（2 字）与 `fw_u256`（4 字）在 `src/fw_num.c`：64×64→128 用 32 位四分法，128×128→256 与 4×4 schoolbook 用 `u256_add_at` 传进位，除以 10 与小常数，以及十进制转换。不用 `__int128`、不分配堆、不引第三方大整数。算法细节与那个被修复的进位缺陷见 `UINT256_CN.md`。
 
-## 七、逐格式并发模式
+## 七、动态线程池并发模式
 
-`-m all` 先建链（默认 13/17，`--only` 可改），再按链顺序**逐个格式**推进：为当前格式起 `-j/--jobs` 个 worker（每格式默认 1 个，上限为逻辑核数），当前格式的 worker 全部 `join` 之后才启动下一个格式。每个 worker 是单线程、只跑当前这一个格式：
+`-m all` 先建链（默认 13/17，`--only` 可改），再把每种格式按 `-j/--jobs` 拆成若干份单线程 walk 任务（缺省 `ALL` = 逻辑核数），按格式顺序放入全局任务队列。池大小 `min(任务总数, 逻辑核数)`，池线程循环以原子计数领取下一个任务，跑完一个立即领取下一个，可跨格式，**没有格式屏障**：
 
 ```c
-typedef struct {
+typedef struct all_task {
     const fw_fmt *f;
     fw_val start, fac;
     fw_step_mode sm;
     double delay_ms;
-    bool live;
-    int slot;          /* 这个 worker 喂哪一行 */
-    fw_result res;     /* 288 字节，只有本 worker 写 */
-} worker_arg;
+    int fmt_slot;
+    fw_result res;     /* 本任务独占 */
+    fw_progress prog;  /* 本任务实时进度槽 */
+} all_task;
 ```
 
-- 每个 worker 拿到起点与倍率的**按值拷贝**，只写自己的 `res`，从不碰别人的内存——因此没有锁、没有原子量、也不需要缓存行 padding：没有共享，就没有伪共享。
-- 主线程对当前格式 `join` 完后按行汇总（步数求和，耗时取单次遍历最大值，原因与末值取步数最多的那个 worker），然后才起下一个格式的线程。
-- 实时块只在当前格式内按线程逐行显示；主线程以 ≤1 ms 切片轮询 worker 计数、每 `-r` ms 到点重绘一帧，当前格式一结束立刻 `join` 让位给下一个格式。
+- 每个任务拿到自己的 `res` 与 `prog`；池线程只共享原子任务计数，任务完成后由主线程按格式汇总（步数求和，耗时取最大值，原因与末值取步数最多的任务）。
+- 实时块为每个池线程显示一行：读该线程当前领取的任务（空闲显示 `--`），表头显示 `线程池 P worker · X/T 完成 · 动态领取格式，无格式屏障`；主线程以 ≤1 ms 切片轮询、每 `-r` ms 重绘一帧，直到全部任务完成。
+- `--sleep <system|ms>` 控制任务间休眠（默认 system，数值钳 10..1000 ms）；`--thread-summary` 在表格后追加每线程总汇（JSON 为 `threads` 数组）。
 - `-l N` 把整条链按格式顺序重复 N 遍并累加；`-l -1` 在该模式被拒绝，因为这里没有可中断的监视循环。
-- `--boost`、`--preset iron`、`--dump-events` 仅单格式可用；`--priority`（进程级六档，`high`/`realtime` 红色稳定性警告）单格式、ALL、pairwise、probe 均可用；`--pin` 单格式与 ALL 都可用（ALL 下默认强绑核，每格式第 k 个 worker 取 `(base+k) % 逻辑核数`，`--pin` 只改 `base`）；ALL 模式的 `--dump` 只写 256 字节头部，因为不同宽度的记录无法在同一条流里交织。
-- 进程级进度镜像 `g_result` 在整个运行期间关闭：同格式 N 个线程时它没有唯一属主，所以没有任何线程去渲染或写它。
+- `--boost`、`--preset iron`、`--dump-events` 仅单格式可用；`--priority`（进程级六档，`high`/`realtime` 红色稳定性警告）单格式、ALL、pairwise、probe 均可用；`--pin` 单格式与 ALL 都可用（ALL 下默认强绑核，池线程 k 取 `(base+k) % 逻辑核数`，`--pin` 只改 `base`）；ALL 模式的 `--dump` 只写 256 字节头部，因为不同宽度的记录无法在同一条流里交织。
+- 进程级进度镜像 `g_result` 在整个运行期间关闭：多个并发任务时它没有唯一属主，所以没有任何线程去渲染或写它。
 
 ## 八、输入校验与安全
 
@@ -123,7 +123,7 @@ typedef struct {
 
 - 倍率必须是有限正数；数值起点必须有限；特殊起点（`min-normal`、`max-finite`）与数值起点互斥；
 - `--digits` 取 `-1` 或 `0..100`；`--steps` 取 `0..1000000000`；`--loop` 取 `-1` 或 `1..1000000`；`--pin` 必须是存在的核；
-- `--only`、`-j`、`-l` 只对 `-m all` 有效；`--boost`、`--preset iron`、`--dump-events` 只对单格式有效（`--pin` 两者皆可）；
+- `--only`、`-j`、`-l`、`--sleep`、`--thread-summary` 只对 `-m all` 有效；`--boost`、`--preset iron`、`--dump-events` 只对单格式有效（`--pin` 两者皆可）；
 - `--pairwise` 只接受白名单 `dec32,dpd32`、`dec64,dpd64`、`f32,tf32`，且与 all/loop/only/jobs/steps/dump/pin/boost/events 互斥；
 - `--probe boundaries` 是独立模式，排斥项同上；
 - 未知格式、未知令牌、未知 `--showbits`、未知预设一律报错，不做兜底。

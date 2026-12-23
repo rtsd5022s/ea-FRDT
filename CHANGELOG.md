@@ -2,6 +2,37 @@
 
 ## v1.0.7 (2026-12-23)
 
+### Dynamic worker pool, `-j ALL`, process sleep and per-thread summary
+
+- **`-j` defaults to `ALL`** (all logical-core task copies per format); the
+  literal `-j all` / `--jobs all` token is also accepted, case-insensitively,
+  and may be mixed with numeric entries (`all,2`). Explicit counts, ranges
+  and last-entry carry-on keep working; empty/negative/malformed specs still
+  exit 2.
+- **No-barrier dynamic scheduler**: `-m all` now builds a format-major task
+  queue (each format has `per[i]` copies) and runs a pool of
+  `min(total tasks, logical cores)` pinned threads. Every thread runs one
+  format task at a time and immediately claims the next when done, never
+  waiting for other formats or threads; `-m all` therefore no longer has a
+  per-format join barrier. Concurrent `--sample-window` sampling is now
+  protected by an atomic spin lock in `fw_rate_push`.
+- **Process sleep flag**: `--sleep <v>` (aliases `--sleep-ms`,
+  `--process-sleep`) inserts an inter-task pause on pool threads; default
+  `system`/`auto`/`default` follows OS scheduling (`process_sleep_ms: 0`),
+  numeric values clamp to 10..1000 ms. `-m all` only; single-format use exits 2.
+- **Per-thread summary flag**: `--thread-summary` (aliases
+  `--threads-summary`, `--show-threads`, `--per-thread`) appends a per-thread
+  table (thread/core/tasks/steps/elapsed/rate/last format/last value) in human
+  output and a `threads` array in `--json`; `pool_threads` and
+  `process_sleep_ms` are always emitted in all-mode JSON. `-m all` only.
+- **Live block**: one line per pool thread now shows that thread's current
+  format (or `--` while idle), current value/core/elapsed/rate, and a pool
+  header (`-- 线程池 N worker · X/Y 完成 · 动态领取格式，无格式屏障`).
+- Tests: contract checks grew to 136 (M46–M54 cover `-j` ALL default and
+  `all` token, sleep clamping, thread summary and guards); parameter matrix
+  grew to 427 checks. Docs updated across README/CN/EN, PARAMETERS, MODE_ALL,
+  COMPLEXITY, FAQ, IMPLEMENTATION, WORKING and tests/README.
+
 ### CLI parser edge-case audit
 
 - **`--only` hardening**: an empty value (`--only ""`) used to fall back to

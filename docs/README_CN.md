@@ -25,7 +25,7 @@
 - [fw_u256 技术原理](UINT256_CN.md) — 自研大整数设计、schoolbook 乘法、div10 短除法
 - [工作原理](WORKING_CN.md) — runner 和状态机如何工作
 - [单线程模式](MODE_SINGLE_CN.md) — 逐格式走路、步进模式、起点
-- [逐格式模式](MODE_ALL_CN.md) — 格式逐个串行、同格式多 worker、绑核、汇总表
+- [动态线程池模式](MODE_ALL_CN.md) — 动态格式任务队列、默认 `-j ALL`、绑核、每线程总汇
 - [使用风险](RISKS_CN.md) — 散热、功耗、系统稳定性警告
 - [测试行业遮羞布](TESTING_DISHONESTY_CN.md) — 为什么行业基准测试隐藏边界情况
 - [指令集架构边界](ISA_BOUNDARIES_CN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm 浮点支持
@@ -36,7 +36,7 @@
 
 ### English
 
-- [README](README_EN.md) · [Parameters](PARAMETERS_EN.md) · [Implementation](IMPLEMENTATION_EN.md) · [UInt256](UINT256_EN.md) · [Working](WORKING_EN.md) · [Single mode](MODE_SINGLE_EN.md) · [Format-serial mode](MODE_ALL_EN.md) · [Risks](RISKS_EN.md) · [Testing dishonesty](TESTING_DISHONESTY_EN.md) · [ISA boundaries](ISA_BOUNDARIES_EN.md) · [Origin](ORIGIN_EN.md) · [FAQ](FAQ_EN.md) · [Baseline](BASELINE_EN.md) · [Complexity](COMPLEXITY_EN.md)
+- [README](README_EN.md) · [Parameters](PARAMETERS_EN.md) · [Implementation](IMPLEMENTATION_EN.md) · [UInt256](UINT256_EN.md) · [Working](WORKING_EN.md) · [Single mode](MODE_SINGLE_EN.md) · [Dynamic pool mode](MODE_ALL_EN.md) · [Risks](RISKS_EN.md) · [Testing dishonesty](TESTING_DISHONESTY_EN.md) · [ISA boundaries](ISA_BOUNDARIES_EN.md) · [Origin](ORIGIN_EN.md) · [FAQ](FAQ_EN.md) · [Baseline](BASELINE_EN.md) · [Complexity](COMPLEXITY_EN.md)
 
 ## 为什么要做这个东西
 
@@ -104,7 +104,7 @@ clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-lib
 # 单格式每步原始字节落盘：256 字节 schema v2 头（头+载荷双 CRC-32、显式长度/记录几何）+ 载荷
 ./ea-FRDT 0 -m f64 --dump walk.bin
 
-# 默认链逐格式串行；-j 3 = 每个格式 3 个 worker（末项延续，默认强绑核）
+# 默认 13 格式链，-j ALL（每格式全部逻辑核任务），动态线程池；-j 3 = 每格式 3 份任务（末项延续，默认强绑核）
 ./ea-FRDT 0 -m all -j 3
 ```
 
@@ -168,15 +168,17 @@ clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-lib
 
 | 参数 | 含义 |
 |---|---|
-| `-m all` | 逐格式模式：按链顺序逐个格式推进，当前格式的 worker 全部结束才轮到下一个。stdout 是终端时实时块首行标明当前格式、随后每线程一行（步数、当前值、耗时、步率），全部结束后擦除并在原位置补表格；stdout 被重定向时实时块关闭，改为表头先打、结束后补行。 |
-| `-j <spec>` / `--jobs <spec>` | 每个链格式的 worker 数，按位置对应：`-j 4` = 每个格式 4 线程（末项延续）；`-j 1,2,4` 依次指定；也可写闭区间 `-j 1-4`（等价 `1,2,3,4`，可混写，项数不足时末项延续）；空值、负值、倒序/残缺范围以及槽位用满后的尾部非法项都退出 2；这些 worker 只在该格式自己的时间片内并行，默认强绑核：每格式第 k 个 worker 钉在 `(base+k) % 逻辑核数`，`base` 默认 0，`--pin <core>` 只改起点。 |
+| `-m all` | 动态线程池模式：每格式默认 ALL（全部逻辑核）份任务，池大小 `min(任务总数, 逻辑核数)`；线程一次跑一个格式任务，跑完立即领取下一个，不等其他格式结束（无格式屏障）。stdout 是终端时实时块每线程一行（步数、当前格式、当前值、耗时、步率），全部结束后擦除并在原位置补表格；stdout 被重定向时实时块关闭，改为表头先打、结束后补行。 |
+| `-j <spec>` / `--jobs <spec>` | 每个链格式的任务份数，按位置对应：缺省或 `all` = 全部逻辑核；`-j 4` = 每个格式 4 份（末项延续）；`-j 1,2,4` 依次指定；闭区间 `-j 1-4`（等价 `1,2,3,4`，可混写 `all,2`，项数不足末项延续）；空值、负值、倒序/残缺范围、尾部非法项退出 2；任务进入同一动态队列，默认强绑核：池线程 k 钉在 `(base+k) % 逻辑核数`，`base` 默认 0，`--pin <core>` 只改起点。 |
+| `--thread-summary`（别名 `--threads-summary`/`--show-threads`/`--per-thread`） | 结束后输出每线程总汇（线程/核/任务数/步数/耗时/步率/末格式/末值）；`--json` 追加 `threads` 数组；仅 `-m all` 有效。 |
+| `--sleep <v>`（别名 `--sleep-ms`/`--process-sleep`） | 任务间进程休眠：`system`/`auto`（默认）随系统；数值钳到 10~1000 ms；仅 `-m all` 有效，单格式传入 exit 2。 |
 | `--only <formats>` / `--modes <formats>` | `-m all` 的格式子集；重复名称/别名去重，避免同一格式重复计入；空值、尾随逗号、未知格式退出 2。 |
 | `-t <s>` / `--timeout <s>` | 超时秒数；`0` = 直到终止（默认）。 |
 | `-l <n>` / `--loop <n>` | `1` 默认（`0` 归 1），`-1` 无限，`>1` 重复（上限 1,000,000）。 |
 | `-r <ms>` / `--refresh <ms>` | 监视器刷新间隔；默认 `0`（每步），`-m all` 默认 `1000` ms。 |
 | `--steps <n>` | 固定跑满 N 步即终止（JSON token `fixed`、终端与尾行文案 `fixed-steps`；默认 `0`=关，与墙钟 `-t` 互补）；17 个格式一致生效，含 DPD×3；非法值 exit 2，默认行为不变。 |
 | `--self-test` | 进入压测前跑纯逻辑自检（CRC-32/DPD 往返/BID 位宽元数据/hex 解析/净化），打印 `CHECKS=n FAILS=n` 后退出。 |
-| `--pin <core>` | 绑定线程到逻辑核。单格式：绑本线程（默认不绑）；`-m all`：**默认强绑核**，每格式第 k 个 worker 用 `(core+k) % 逻辑核数`，不传起点即 0，`--pin <core>` 只改起点。越界或负值 exit 2；绑不上降级为不绑（实时块核号带 `*`）；退出自动复位亲和。 |
+| `--pin <core>` | 绑定线程到逻辑核。单格式：绑本线程（默认不绑）；`-m all`：**默认强绑核**，池线程 k 用 `(core+k) % 逻辑核数`，不传起点即 0，`--pin <core>` 只改起点。越界或负值 exit 2；绑不上降级为不绑（实时块核号带 `*`）；退出自动复位亲和。 |
 | `--boost` | 仅单格式：提升线程优先级（默认关、不提级）；`-m all` 拒绝（exit 2），退出复位；无提级能力平台为 no-op。 |
 | `--priority <level>`（别名 `--prio` / `--process-priority`） | 进程级优先级，默认 `normal`（不传不改动继承值）；等级 `low` / `below-normal` / `normal` / `above-normal` / `high` / `realtime`（大小写不敏感，另接受 `idle` / `below` / `above` / `rt` 别名）。Windows 映射进程优先级类，POSIX 映射 nice 19/10/0/-5/-10，realtime 用 `SCHED_RR` priority 1；单格式、`-m all`、`--pairwise`、`--probe` 均生效。`high` / `realtime` 在 stderr 打红色 `[!!!]` 警告（可能导致系统不稳定/无响应）；平台拒绝时黄色告警后继续；未知/缺值 exit 2。 |
 | `--max-seconds <s>` | 独立于 `-t` 的墙钟硬上限（默认 `0`=关）；到点仍记 `timeout`（不新增退出原因）；非法值 exit 2。 |

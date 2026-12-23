@@ -289,13 +289,13 @@ Check ($m17p -match 'FP16\s+w2/2\s+c01') "M18 second worker takes the next core"
 # the whole refresh interval.
 $m19 = Join-Path $TmpDir 'm19.out'
 $env:EAFRDT_LIVE = '1'
-$ec = Invoke-Cli @('0','-m','all','--only','f32,f16','-j','1','--steps','24','-y','--refresh','100') $m19 (Join-Path $TmpDir 'm19.err')
+$ec = Invoke-Cli @('1','-m','all','--only','f32,f16','-j','1','--steps','24','-y','--refresh','20') $m19 (Join-Path $TmpDir 'm19.err')
 $env:EAFRDT_LIVE = $null
 $m19t = if (Test-Path $m19) { Get-Content $m19 -Raw } else { '' }
 $m19p = $m19t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
-Check ($ec -eq 0 -and $m19p.Contains('格式 1/2: FP32') -and $m19p.Contains('格式 2/2: FP16')) "M19 live block names the format currently owning the workers"
-Check ($m19p.Contains('格式 1/2: FP32') -and $m19p.IndexOf('格式 2/2: FP16') -gt $m19p.IndexOf('格式 1/2: FP32')) "M20 formats advance one after another (FP32 then FP16)"
-Check ($m19p.Contains('格式逐个串行')) "M21 all-mode announces the one-format-at-a-time order"
+Check ($ec -eq 0 -and $m19p.Contains('线程池') -and $m19p.Contains('动态领取格式')) "M19 live block renders the dynamic worker pool"
+Check ($m19p -match 'FP32\s+w\d+/2' -and $m19p -match 'FP16\s+w\d+/2') "M20 both formats run concurrently in the pool without a barrier"
+Check ($m19p.Contains('不等其他格式结束') -and $m19p.Contains('无格式屏障')) "M21 all-mode announces the no-barrier dynamic queue"
 
 $m22 = Join-Path $TmpDir 'm22.out'
 $env:EAFRDT_LIVE = '1'
@@ -398,7 +398,7 @@ $ec = Invoke-Cli @('0','-m','all','--only','','--steps','1','-q') $m37 (Join-Pat
 $m37out = if (Test-Path $m37) { (Get-Item $m37).Length } else { -1 }
 Check ($ec -eq 2 -and $m37out -eq 0) "M37 empty --only exits 2 with empty stdout (ec=$ec bytes=$m37out)"
 $m38 = Join-Path $TmpDir 'm38.out'
-$ec = Invoke-Cli @('0','-m','all','--only','f32,f32','--steps','1','-q','--json','-y') $m38 (Join-Path $TmpDir 'm38.err')
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f32','-j','1','--steps','1','-q','--json','-y') $m38 (Join-Path $TmpDir 'm38.err')
 $m38j = if (Test-Path $m38) { try { (Get-Content $m38 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
 Check ($ec -eq 0 -and $m38j -and @($m38j.formats).Count -eq 1 -and $m38j.total_steps -eq 1) "M38 duplicate --only entries are deduplicated (ec=$ec)"
 $m39 = Join-Path $TmpDir 'm39.out'
@@ -429,6 +429,40 @@ $m45 = Join-Path $TmpDir 'm45.out'
 $ec = Invoke-Cli @('0','-m','f32','--sample-window','-1','--steps','1','-q') $m45 (Join-Path $TmpDir 'm45.err')
 $m45out = if (Test-Path $m45) { (Get-Item $m45).Length } else { -1 }
 Check ($ec -eq 2 -and $m45out -eq 0) "M45 negative --sample-window exits 2 instead of clamping (ec=$ec bytes=$m45out)"
+# M46-M52: default -j ALL, `-j all`, inter-task process sleep bounds, per-thread summary.
+$hw = [Environment]::ProcessorCount
+$m46 = Join-Path $TmpDir 'm46.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','--steps','1','-q','--json','-y') $m46 (Join-Path $TmpDir 'm46.err')
+$m46j = if (Test-Path $m46) { try { (Get-Content $m46 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m46j -and @($m46j.workers).Count -eq 1 -and $m46j.workers[0] -eq $hw -and $m46j.total_steps -eq $hw) "M46 omitted -j defaults to ALL logical cores (workers=$($m46j.workers[0]) hw=$hw)"
+$m47 = Join-Path $TmpDir 'm47.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','all','--steps','1','-q','--json','-y') $m47 (Join-Path $TmpDir 'm47.err')
+$m47j = if (Test-Path $m47) { try { (Get-Content $m47 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m47j -and $m47j.workers[0] -eq $hw) "M47 -j all resolves to all logical cores (workers=$($m47j.workers[0]))"
+$m48 = Join-Path $TmpDir 'm48.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','1','--sleep','1','--steps','1','-q','--json','-y') $m48 (Join-Path $TmpDir 'm48.err')
+$m48j = if (Test-Path $m48) { try { (Get-Content $m48 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m48j -and $m48j.process_sleep_ms -eq 10) "M48 --sleep clamps low values to 10 ms (got $($m48j.process_sleep_ms))"
+$m49 = Join-Path $TmpDir 'm49.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','1','--sleep-ms','99999','--steps','1','-q','--json','-y') $m49 (Join-Path $TmpDir 'm49.err')
+$m49j = if (Test-Path $m49) { try { (Get-Content $m49 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m49j -and $m49j.process_sleep_ms -eq 1000) "M49 --sleep-ms clamps high values to 1000 ms (got $($m49j.process_sleep_ms))"
+$m50 = Join-Path $TmpDir 'm50.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','2','--sleep','system','--steps','1','-q','--json','-y') $m50 (Join-Path $TmpDir 'm50.err')
+$m50j = if (Test-Path $m50) { try { (Get-Content $m50 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m50j -and $m50j.process_sleep_ms -eq 0) "M50 --sleep system is the default (got $($m50j.process_sleep_ms))"
+$m51 = Join-Path $TmpDir 'm51.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f16','-j','2','--steps','2','--thread-summary','-q','--json','-y') $m51 (Join-Path $TmpDir 'm51.err')
+$m51j = if (Test-Path $m51) { try { (Get-Content $m51 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m51j -and @($m51j.threads).Count -ge 1 -and $m51j.pool_threads -eq @($m51j.threads).Count) "M51 --thread-summary emits per-thread rows in JSON (threads=$(@($m51j.threads).Count))"
+$m52 = Join-Path $TmpDir 'm52.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','2','--steps','2','--thread-summary','-y') $m52 (Join-Path $TmpDir 'm52.err')
+$m52t = if (Test-Path $m52) { Get-Content $m52 -Raw } else { '' }
+Check ($ec -eq 0 -and $m52t.Contains('每线程总汇') -and $m52t.Contains('末格式')) "M52 --thread-summary prints the human per-thread table"
+$ec = Invoke-Cli @('0','-m','f32','--sleep','10','--steps','1','-q') (Join-Path $TmpDir 'm53.out') (Join-Path $TmpDir 'm53.err')
+Check ($ec -eq 2) "M53 --sleep is rejected outside -m all (ec=$ec)"
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','all,bad','--steps','1','-q') (Join-Path $TmpDir 'm54.out') (Join-Path $TmpDir 'm54.err')
+Check ($ec -eq 2) "M54 -j all with a malformed tail exits 2 (ec=$ec)"
 
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }

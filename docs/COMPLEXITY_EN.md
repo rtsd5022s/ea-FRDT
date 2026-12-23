@@ -110,10 +110,10 @@ Per step, in addition to the arithmetic: one NaN test, one inf test, one zero te
 
 ## 6. Concurrency
 
-- `-m all` walks the chain **format by format**: each chain format gets `-j` single-threaded workers (1 by default, capped at logical cores), and the next format starts only after every worker of the current format has been joined; `-j 1,3` gives the first format 1 worker and the second 3; `-j 1-4` is an inclusive range expanding to `1,2,3,4`. With the default of one thread across 13 formats the wall clock is roughly the sum of the per-format times.
-- Each worker owns its own `worker_arg` (start value, factor, step mode, result block), copied by value at start. There is no shared mutable state, no lock, no cache-line slot struct — nothing to pad, because nothing is shared.
+- `-m all` executes **format tasks**: each format is split into `-j` single-threaded walk tasks (default ALL = all logical cores), queued in format order, and claimed atomically by `min(total tasks, logical cores)` pool threads. A thread runs one task at a time and claims the next when done, never waiting for other formats (no format barrier); wall clock is close to total task time divided by cores, with long and short formats interleaved naturally.
+- Each task owns its own `fw_result`/`fw_progress`; pool threads share only an atomic claim counter. Cross-thread emissions sampled by `fw_rate_push` are protected by an atomic spin lock in `fw_globals.c` (concurrent `--sample-window` no longer corrupts the heap).
 - Thread creation costs ~0.17 ms per worker, measurable when a format's whole walk is 16 steps: 25,000 loop passes of fp4 spend 4.6 s, almost all of it thread setup. That is a property of the harness, not the format; do not use `-l` on microsecond formats.
-- ALL mode rejects `--boost`, `--preset iron` and `--dump-events` (single-format only), accepts `--pin` (hard-pinned by default: worker k of each format takes `(base+k) % logical cores`, base 0 unless `--pin <base>` shifts it), and rejects `-l -1` (no monitor loop to interrupt). `-l N` repeats the chain N times in format order and the per-format rows sum the steps of all passes.
+- ALL mode rejects `--boost`, `--preset iron` and `--dump-events` (single-format only), accepts `--sleep <system|ms>` (inter-task pause, numeric clamped to 10..1000 ms), `--thread-summary` (per-thread summary table / JSON `threads`) and `--pin` (hard-pinned by default: pool thread k takes `(base+k) % logical cores`, base 0 unless `--pin <base>` shifts it), and rejects `-l -1` (no monitor loop to interrupt). `-l N` repeats the chain N times in format order and the per-format rows sum the steps of all passes.
 
 ## 7. What the numbers do **not** say
 

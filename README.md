@@ -10,7 +10,7 @@
 >
 > **Windows:** MSYS2 **clang64** (Clang, lld) and **ucrt64** (GCC) are both CI-gated builds; clang64 yields the smaller static binary.
 
-**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations in pure integer arithmetic, and a format-serial multi-threaded stress mode that walks the format chain one format at a time, running `-j` workers per chain format.
+**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations in pure integer arithmetic, and a dynamic worker-pool stress mode: each thread runs one format task at a time, claims the next as soon as it finishes, and never waits for a format barrier.
 
 This is not a benchmark that reports GFLOPS. It is a walking tool: it starts from a value, applies a fixed step (multiply by a factor, multiply by `1 + 1 ULP`, add `1 ULP`, or subtract `1 ULP`), and prints the result at every step (or stays silent in quiet mode) until the format can no longer represent the number. The point is to see exactly at which step, with which hex pattern, and after how many operations a given format breaks.
 
@@ -27,7 +27,7 @@ This is not a benchmark that reports GFLOPS. It is a walking tool: it starts fro
 - [fw_u256 internals](docs/UINT256_EN.md) — hand-rolled big-integer design, schoolbook multiply, div10 short division
 - [Working principles](docs/WORKING_EN.md) — how the runner and state machine work
 - [Single-thread mode](docs/MODE_SINGLE_EN.md) — per-format walk, step modes, start values
-- [Format-serial mode](docs/MODE_ALL_EN.md) — one format at a time, workers per format, core pinning, summary table
+- [Dynamic worker-pool mode](docs/MODE_ALL_EN.md) — dynamic format-task queue, `-j ALL` default, core pinning, per-thread summary
 - [Risks](docs/RISKS_EN.md) — thermal, power, system-stability disclaimers
 - [Testing dishonesty](docs/TESTING_DISHONESTY_EN.md) — why industry benchmarks hide edge cases
 - [ISA boundaries](docs/ISA_BOUNDARIES_EN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm float support
@@ -45,7 +45,7 @@ This is not a benchmark that reports GFLOPS. It is a walking tool: it starts fro
 - [fw_u256 技术原理](docs/UINT256_CN.md) — 自研大整数设计、schoolbook 乘法、div10 短除法
 - [工作原理](docs/WORKING_CN.md) — runner 和状态机如何工作
 - [单线程模式](docs/MODE_SINGLE_CN.md) — 逐格式走路、步进模式、起点
-- [逐格式模式](docs/MODE_ALL_CN.md) — 格式逐个串行、同格式多 worker、绑核、汇总表
+- [动态线程池模式](docs/MODE_ALL_CN.md) — 动态格式任务队列、默认 `-j ALL`、绑核、每线程总汇
 - [使用风险](docs/RISKS_CN.md) — 散热、功耗、系统稳定性警告
 - [测试行业遮羞布](docs/TESTING_DISHONESTY_CN.md) — 为什么行业基准测试隐藏边界情况
 - [指令集架构边界](docs/ISA_BOUNDARIES_CN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm 浮点支持
@@ -169,8 +169,8 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 # serialize every step's raw bytes (single format); 256-byte schema v2 header + payload
 ./ea-FRDT 0 -m f64 --dump walk.bin
 
-# default 13-format chain, one format at a time; -j gives workers per chain format
-./ea-FRDT 0 -m all -j 3
+# default 13-format chain, -j ALL (all logical-core task copies), dynamic pool
+./ea-FRDT 0 -m all -j all
 
 # only fp32 and fp64 in all-mode, refresh monitor every 500 ms
 ./ea-FRDT 0 -m all --only fp32,fp64 -r 500
@@ -236,14 +236,16 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 
 | Flag | Meaning |
 |---|---|
-| `-m all` | Format-serial mode: the chain advances one format at a time, and the next format starts only after every worker of the current one has finished. On a terminal the live block names the current format and shows one line per thread (steps, current value, elapsed, steps/s), and replaces it with the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
-| `-j <spec>` | Workers per chain format, positionally (`-j 4` = 4 for every format, last entry carries on to the rest; inclusive ranges such as `-j 1-4` expand to `1,2,3,4` and then keep 4), running in parallel only inside their own format slot. Hard pinning is on by default: worker k of each format sits on `(base+k) % logical_cores` (base 0 unless `--pin <base>`). |
+| `-m all` | Dynamic worker-pool mode: each format gets `-j` task copies (default ALL = all logical cores); pool size is `min(total tasks, logical cores)`. A thread runs one format task at a time and immediately claims the next when done, never waiting for other formats. On a terminal the live block draws one line per pool thread; with stdout redirected rows print at the end. |
+| `-j <spec>` | Task copies per chain format, positionally (`-j 4` = 4 for every format, last entry carries on to the rest; inclusive ranges such as `-j 1-4` expand to `1,2,3,4` and then keep 4; `all` = all logical cores). Tasks share a dynamic queue with no barrier. Hard pinning is on by default: pool thread k sits on `(base+k) % logical_cores` (base 0 unless `--pin <base>`). |
+| `--thread-summary` | Append a per-thread summary table (or `threads` array in `--json`). `-m all` only. |
+| `--sleep <v>` | Inter-task process pause: `system`/`auto` (default) or numeric clamped to 10..1000 ms. `-m all` only. |
 | `--only <formats>` | Comma-separated subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Timeout in seconds. `0` = run to overflow/underflow. |
 | `-l <n>` / `--loop <n>` | Loop count. `-1` = infinite. |
 | `--steps <n>` | Stop after exactly N steps. |
 | `--self-test` | Pure-logic preflight (CRC-32, DPD round-trip, BID metadata). |
-| `--pin <core>` | Bind threads to cores. Single format: this thread (off by default). `-m all`: **hard-pinned by default** — worker k of each format gets `(core+k) % logical_cores`, base 0 unless `--pin <base>` moves it. A failed bind degrades to unpinned and shows `*` in the live block; affinity is restored on exit. |
+| `--pin <core>` | Bind threads to cores. Single format: this thread (off by default). `-m all`: **hard-pinned by default** — pool thread k gets `(core+k) % logical_cores`, base 0 unless `--pin <base>` moves it. A failed bind degrades to unpinned and shows `*` in the live block; affinity is restored on exit. |
 | `--boost` | Raise thread priority (single format only). |
 | `--priority <level>` | Process-wide priority: `low` / `below-normal` / `normal` / `above-normal` / `high` / `realtime` (default `normal`; aliases `--prio`, `--process-priority`). Works in single-format, `-m all`, `--pairwise` and `--probe`; `high` / `realtime` print a red stability warning on stderr. |
 | `--max-seconds <s>` | Wall-clock hard cap. |

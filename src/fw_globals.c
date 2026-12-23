@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 _Atomic int g_timeout_sec = 0;
 bool g_json = false;
@@ -116,15 +117,23 @@ void fw_rate_clear(void) {
     fw_u128_zero(&g_seg_prev_steps);
 }
 
+static atomic_flag g_rate_lock = ATOMIC_FLAG_INIT;
+
 void fw_rate_push(double v) {
+    /* Workers in -m all can sample concurrently; serialise the segment list. */
+    while (atomic_flag_test_and_set_explicit(&g_rate_lock, memory_order_acquire)) { }
     if (g_rate_segments_n == g_rate_segments_cap) {
         int cap = g_rate_segments_cap ? g_rate_segments_cap * 2 : 64;
         double *p = (double *)realloc(g_rate_segments, (size_t)cap * sizeof(double));
-        if (!p) return;
+        if (!p) {
+            atomic_flag_clear_explicit(&g_rate_lock, memory_order_release);
+            return;
+        }
         g_rate_segments = p;
         g_rate_segments_cap = cap;
     }
     g_rate_segments[g_rate_segments_n++] = v;
+    atomic_flag_clear_explicit(&g_rate_lock, memory_order_release);
 }
 
 static int cmp_double(const void *a, const void *b) {

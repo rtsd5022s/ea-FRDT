@@ -100,17 +100,17 @@ src/
 
 The first positional argument is `delay_ms` (throttle), not the start value.
 
-## Format-serial concurrency model
+## Dynamic worker-pool concurrency model
 
 In `-m all`:
 
 1. Parse `--only`; otherwise build the default 13-format chain (DPD32/64/128 and Dec128 omitted).
 2. Gather warnings; if the chain includes DPD or Dec128, a level-2 red `[!!!]` confirmation prints and waits up to 10 s for `y`; other keys/timeout return `cancelled`. (This unified confirmation runs in `-m all`.)
 3. Print CPU brand (CPUID leaf `0x80000002–4`), logical core count; physical count via `GetLogicalProcessorInformation` on Windows, `0` (skipped) on Linux.
-4. Per-format worker counts come from `-j` (`3`, `1,3`; omitted = 1 per format; non-positive values fall back to 1, values above the logical core count are capped, extra entries ignored). Worker k of each format binds itself: `(base+k) % logical_cores` with base 0 by default (hard pinning is the default; `--pin <base>` only shifts the base; Windows `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`, failure degrades to unpinned). `--boost`/`--preset iron` stay rejected in this mode.
-5. Scheduling walks the chain **format by format**: for each format in order — spawn its `per[i]` workers → if the live block is on, poll in ≤1 ms slices and redraw every `-r` ms → `fw_thread_join` all of them → aggregate that row → only then move to the next format. At any moment the workers of exactly one format are alive.
-6. The section header, column header and the "formats run one at a time" note print **before** any thread starts; the live block opens with `-- format i/N: NAME · K worker (the next format starts only after the current one ends)` followed by one line per thread — `[steps] Format wK/N cXX = value elapsed steps/s` — height-capped to the terminal (7 rows reserved), and the whole block stays off when `stdout` is not a terminal.
-7. Once every format has finished the live block is erased and the summary table is printed where it stood: one row per format (steps, elapsed, rate, exit reason, final value), a `total` row and a wall-clock footnote.
+4. Per-format task counts come from `-j` (omitted or `all` = all logical cores, `all` may be mixed; non-positive falls back to 1, values above logical cores capped, empty/malformed exit 2). Total tasks `T = sum(per)`, pool size `P = min(T, logical cores)`; pool thread k binds to `(base+k) % logical_cores` with base 0 by default (hard pinning is the default; `--pin <base>` only shifts the base; Windows `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`, failure degrades to unpinned). `--boost`/`--preset iron` stay rejected in this mode.
+5. Scheduling is a **dynamic task queue with no format barrier**: build a format-major task array (each task is one complete single-threaded walk with its own `fw_result`/`fw_progress`), start `P` pool threads, and each loops on `atomic_fetch_add(&next_task, 1)`. A thread claims the next task the moment it finishes, possibly a different format, and never waits for another format or thread. When tasks remain and `--sleep` is non-zero, it sleeps that many ms between tasks.
+6. The section header, column header and the "dynamic pool / no format barrier" note print **before** any thread starts; the live block opens with `-- 线程池 P worker · X/T 完成 · 动态领取格式，无格式屏障` followed by one line per pool thread — `[steps] Format wK/P cXX = value elapsed steps/s` (idle threads show format `--`) — height-capped to the terminal (7 rows reserved), and stays off when `stdout` is not a terminal.
+7. Once every task has finished the live block is erased and the summary table is printed where it stood: one row per format (aggregated over its tasks: steps, elapsed, rate, exit reason, final value), a `total` row and a wall-clock footnote; `--thread-summary` appends a per-thread table (thread/core/tasks/steps/elapsed/rate/last format/last value).
 8. Time display is layered Y/M/D/H/M/S/ms; all layers render as duration grows.10. Loop display: `-l 1` omits `loop=`; `-l N` shows `loop=current/total`; `-l -1` shows `loop=current`.
 
 ## BID path

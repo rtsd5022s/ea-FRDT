@@ -94,28 +94,28 @@ There is **no startup self-check** any more. The declet round-trip over all 1000
 
 `fw_u128` (2 words) and `fw_u256` (4 words) live in `src/fw_num.c`: 64×64→128 via 32-bit quarters, 128×128→256 and 4×4 schoolbook via `u256_add_at` carry propagation, division by 10 and by small constants, decimal conversion. No `__int128`, no heap, no third-party bignum. See `UINT256_EN.md` for the algorithms and the carry bug that was found and fixed.
 
-## 7. Format-Serial Concurrent Mode
+## 7. Dynamic Worker-Pool Concurrent Mode
 
-`-m all` builds a chain (default 13 of 17 formats; `--only` overrides) and walks it **one format at a time**: each format gets `-j/--jobs` workers (1 by default, capped at logical cores), and the next format starts only after every worker of the current format has been joined. Every worker is single-threaded and owns exactly the one format it is running:
+`-m all` builds a chain (default 13 of 17 formats; `--only` overrides), splits every format into `-j/--jobs` single-threaded walk tasks (default `ALL` = logical cores), and queues them in format order. Pool size is `min(total tasks, logical cores)`; each pool thread loops on an atomic task counter, runs one task and immediately claims the next, possibly a different format, with **no format barrier**:
 
 ```c
-typedef struct {
+typedef struct all_task {
     const fw_fmt *f;
     fw_val start, fac;
     fw_step_mode sm;
     double delay_ms;
-    bool live;
-    int slot;          /* which table row this worker feeds */
-    fw_result res;     /* 288 bytes, written only by this worker */
-} worker_arg;
+    int fmt_slot;
+    fw_result res;     /* owned by this task */
+    fw_progress prog;  /* live progress slot for this task */
+} all_task;
 ```
 
-- Each worker gets a **by-value copy** of the start value and factor, writes only its own `res`, and never touches another worker's memory — no lock, no atomic, no cache-line padding, because nothing is shared.
-- The main thread joins the current format's workers, aggregates that row (steps summed, elapsed takes the maximum single walk, reason/value from the worker that ran the most steps), and only then starts the next format.
-- The live block shows one line per thread of the current format only; the main thread polls the worker counter in ≤1 ms slices, redraws a frame every `-r` ms, and joins the instant the format ends so the next format can start.
-- `-l N` repeats the whole chain N times in format order and accumulates; `-l -1` is rejected in this mode because there is no monitor loop to interrupt.
-- `--boost`, `--preset iron` and `--dump-events` are single-format only; `--priority` (process-wide, six levels, red stability warning for `high`/`realtime`) works in single-format, ALL, pairwise and probe; `--pin` works in both (ALL mode is hard-pinned by default: worker k of each format gets `(base + k) % logical_cores`, and `--pin` only shifts `base`); `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
-- The process-global progress mirror (`g_result`) is switched off for the run: with N threads of one format there is no single owner, so no thread renders or writes it.
+- Every task owns its `res` and `prog`; pool threads share only the atomic task counter, and the main thread aggregates per format after join (steps summed, elapsed max, reason/value from the task with the most steps).
+- The live block draws one line per pool thread from that thread's current task (format `--` when idle) under a header `线程池 P worker · X/T 完成 · 动态领取格式，无格式屏障`; the main thread polls in ≤1 ms slices and redraws every `-r` ms until all tasks finish.
+- `--sleep <system|ms>` pauses pool threads between tasks (default system, numeric clamped to 10..1000 ms); `--thread-summary` appends a per-thread table (JSON adds a `threads` array).
+- `-l N` repeats the chain N times in format order and sums each format's steps; `-l -1` is rejected in this mode because there is no monitor loop to interrupt.
+- `--boost`, `--preset iron` and `--dump-events` are single-format only; `--priority` (process-wide, six levels, red stability warning for `high`/`realtime`) works in single-format, ALL, pairwise and probe; `--pin` works in both (ALL mode is hard-pinned by default: pool thread k gets `(base + k) % logical_cores`, and `--pin` only shifts `base`); `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
+- The process-global progress mirror (`g_result`) is switched off for the run: with several concurrent tasks it has no single owner, so no thread renders or writes it.
 
 ## 8. Input Validation and Safety
 

@@ -294,7 +294,8 @@ End-Group
 # ---------------------------------------------------------- 5. -m all
 Begin-Group 'all-jobs'
 $jobCases = @(
-    @{spec=$null; want=@(1,1,1,1,1,1,1,1,1,1,1,1,1)},
+    @{spec=$null; want=@($script:hw) * 13},
+    @{spec='all'; want=@($script:hw) * 13},
     @{spec='0'; want=@(1,1,1,1,1,1,1,1,1,1,1,1,1)},
     @{spec='1'; want=@(1,1,1,1,1,1,1,1,1,1,1,1,1)},
     @{spec='2'; want=@(2,2,2,2,2,2,2,2,2,2,2,2,2)},
@@ -325,7 +326,7 @@ $badOut = if (Test-Path -LiteralPath $script:so) { (Get-Item -LiteralPath $scrip
 Check ($ec -eq 2 -and $badOut -eq 0) "all invalid -j tail after chain cap exits 2 (ec=$ec bytes=$badOut)"
 Expect-Exit2 'all empty --only' @('0','-m','all','--only','','--steps','1','-q','-y')
 Expect-Exit2 'all trailing comma --only' @('0','-m','all','--only','f32,','--steps','1','-q','-y')
-$ec = Invoke-Cli @('0','-m','all','--only','f32,f32','--steps','1','-q','--json','-y')
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f32','-j','1','--steps','1','-q','--json','-y')
 $j = Read-Json $script:so
 Check ($ec -eq 0 -and $j -and @($j.formats).Count -eq 1 -and $j.total_steps -eq 1) "all duplicate --only deduplicated (ec=$ec)"
 End-Group
@@ -410,15 +411,17 @@ $env:EAFRDT_LIVE = '1'
 $ec = Invoke-Cli @('2','-m','all','--only','f32,f16','-j','3','--steps','2','--refresh','1','-y')
 $raw = Get-Content -LiteralPath $script:so -Raw -ErrorAction SilentlyContinue
 $plain = $raw -replace '\x1b\[[0-9;?]*[A-Za-z]',''
-Check ($ec -eq 0 -and $plain -match 'w1/3' -and $plain -match 'w2/3' -and $plain -match 'w3/3') "live f32,f16 -j 3 draws three thread rows (ec=$ec)"
+$p6 = [Math]::Min($script:hw, 6)
+Check ($ec -eq 0 -and $plain -match "w1/$p6" -and $plain -match "w$p6/$p6") "live f32,f16 -j 3 fills the $p6-thread pool (ec=$ec)"
 $ec = Invoke-Cli @('1','-m','all','-j','1-4','--steps','1','--refresh','1','-y')
 $raw = Get-Content -LiteralPath $script:so -Raw -ErrorAction SilentlyContinue
 $plain = $raw -replace '\x1b\[[0-9;?]*[A-Za-z]',''
-Check ($ec -eq 0 -and $plain -match '格式 13/13' -and $plain -match 'w4/4') "live default chain -j 1-4 reaches FP128 with four rows (ec=$ec)"
+$poolN = [Math]::Min($script:hw, 1 + 2 + 3 + 4 * 10)
+Check ($ec -eq 0 -and $plain -match "w$poolN/$poolN" -and $plain -match '动态领取格式') "live default chain -j 1-4 fills the pool of $poolN threads (ec=$ec)"
 $ec = Invoke-Cli @('1','-m','all','--only','f32,f16','-j','1,2','--steps','2','--refresh','1','-y')
 $raw = Get-Content -LiteralPath $script:so -Raw -ErrorAction SilentlyContinue
 $plain = $raw -replace '\x1b\[[0-9;?]*[A-Za-z]',''
-Check ($ec -eq 0 -and $plain -match 'w1/1' -and $plain -match 'w2/2') "live 1->2 worker transition shows both shapes (ec=$ec)"
+Check ($ec -eq 0 -and $plain -match 'w1/3' -and $plain -match 'w3/3') "live 1->2 task mix fills the 3-thread pool (ec=$ec)"
 $env:EAFRDT_LIVE = $oldLive
 End-Group
 

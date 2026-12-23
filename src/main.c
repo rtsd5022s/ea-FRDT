@@ -52,11 +52,14 @@ typedef struct {
     int loop_count;
     fw_priority priority;
     bool priority_explicit;
+    bool thread_summary;
+    int sleep_ms; /* 0 = system/default (no extra inter-task pause) */
+    bool sleep_explicit;
 } options;
 
 static options g_opt = {"f32", 0, false, FW_START_DEFAULT, FW_STEP_X102, FW_DISP_ENG, NAN, 1.02, 6,
                         FW_BITS_OFF, NULL, NULL, NULL, NULL, 0, false, false, 1,
-                        FW_PRIO_NORMAL, false};
+                        FW_PRIO_NORMAL, false, false, 0, false};
 
 /* ------------------------------------------------------------------- helpers */
 static int parse_int_arg(const char *s, long long *out) {
@@ -636,9 +639,12 @@ static void print_help(void) {
     printf("  -a/--start <V|min-normal|max-finite>   -k/--factor <F>   -g/--step x1.02|mululp|addulp|subulp\n");
     printf("  -f/--fmt eng|sci|full   -d/--digits N   --showbits hex|bin|off   -r/--refresh MS\n");
     printf("  -t/--timeout S   --max-seconds S   -l/--loop N   --steps N   --sample-window MS\n");
-    printf("  -j/--jobs 1,3|1-4   --only f32,dec32   -q/--quiet   --json   -y/--yes\n");
-    printf("%s\n", fw_tr("  （-j 按格式指定 worker 数，缺省 1，上限为逻辑核数；结果按格式汇总）",
-                         "  (-j sets workers per format, default 1, capped at logical cores; rows aggregate)"));
+    printf("  -j/--jobs 1,3|1-4|all   --only f32,dec32   --thread-summary   --sleep system|MS\n");
+    printf("  -q/--quiet   --json   -y/--yes\n");
+    printf("%s\n", fw_tr("  （-j 按格式指定任务数，缺省 ALL=全部逻辑核；线程池动态领取，单线程一次只跑一个格式，跑完立即领下一个，不等其他格式）",
+                         "  (-j sets tasks per format, default ALL = all logical cores; a dynamic pool runs one format per thread and immediately claims the next, never waiting for other formats)"));
+    printf("%s\n", fw_tr("  （--sleep 任务间进程休眠：system 随系统（默认），数值钳到 10~1000 ms；--thread-summary 结束后输出每线程总汇）",
+                         "  (--sleep is the inter-task process pause: system default, numeric clamped to 10..1000 ms; --thread-summary prints per-thread totals after the run)"));
     printf("  --compare <baseline.json>   --pairwise <A,B>   --probe boundaries\n");
     printf("  --pin <core>   --boost   --preset iron\n");
     printf("  --priority low|below-normal|normal|above-normal|high|realtime\n");
@@ -817,42 +823,84 @@ static int run_probe(void) {
 }
 
 /* ------------------------------------------------------------------- all mode */
+/* One format-chain task in the -m all worker pool. Every (format, copy) pair
+   gets its own task slot, progress block and result; a pool thread claims one
+   task at a time and immediately claims the next when it finishes, so formats
+   never wait for each other at a barrier. */
 typedef struct {
     const fw_fmt *f;
     fw_val start;
     fw_val fac;
     fw_step_mode sm;
     double delay_ms;
-    bool live;
-    int slot; /* index of the format row this worker feeds */
+    int fmt_slot;      /* index of the format row this task feeds */
+    int copy_idx;      /* 0-based copy within the format */
+    int copy_total;    /* workers requested for this format */
     fw_result res;
-    fw_progress *prog;        /* published counters, NULL when nobody renders */
-    _Atomic int *running;     /* decremented once the walk returns */
-    int pin_core;             /* core to bind this worker to, -1 = free */
-} worker_arg;
+    fw_progress prog;
+} all_task;
 
-static void worker_main(void *p) {
-    worker_arg *w = (worker_arg *)p;
-    /* Affinity is per-thread state, so the worker pins itself: -m all spreads
-       one core per worker from the --pin base, wrapping at the core count. */
+typedef struct {
+    all_task *tasks;
+    int ntasks;
+    _Atomic int next_task;
+    _Atomic int remaining;
+    double sleep_ms; /* explicit inter-task pause, 0 = system/default */
+} all_pool;
+
+typedef struct {
+    int id;
+    int pin_core;
+    all_pool *pool;
+    _Atomic int cur_task; /* -1 when between tasks / finished */
+    fw_u128 t_steps;
+    int t_tasks;
+    double t_elapsed_ms;
+    int last_fmt;
+    char last_value[256];
+    int last_reason;
+} all_worker_arg;
+
+static void all_worker_main(void *p) {
+    all_worker_arg *w = (all_worker_arg *)p;
     if (w->pin_core >= 0) fw_set_thread_affinity(w->pin_core);
-    /* The all-mode block shows the same value text as a single run would, so it
-       honours --showbits / --fmt / --digits; only the rendering thread adapts it
-       to a fixed column. */
-    fw_walk_format_prog(w->f, &w->start, &w->fac, w->sm, w->delay_ms, 0, g_opt.show_bits,
-                        g_opt.disp_fmt, g_opt.digits, &w->res, w->live, w->prog);
+    all_pool *pool = w->pool;
+    for (;;) {
+        int t = atomic_fetch_add(&pool->next_task, 1);
+        if (t >= pool->ntasks) break;
+        atomic_store(&w->cur_task, t);
+        all_task *task = &pool->tasks[t];
+        fw_walk_format_prog(task->f, &task->start, &task->fac, task->sm, task->delay_ms, 0,
+                            g_opt.show_bits, g_opt.disp_fmt, g_opt.digits, &task->res, false,
+                            &task->prog);
+        fw_u128_add(&w->t_steps, &task->res.steps);
+        w->t_tasks++;
+        w->t_elapsed_ms += task->res.elapsed_ms;
+        w->last_fmt = task->fmt_slot;
+        w->last_reason = task->res.reason;
+        snprintf(w->last_value, sizeof(w->last_value), "%s", task->res.cur_value);
+        atomic_store(&w->cur_task, -1);
+        atomic_fetch_sub(&pool->remaining, 1);
+        if (pool->sleep_ms > 0.0 && atomic_load(&pool->next_task) < pool->ntasks)
+            fw_sleep_ms(pool->sleep_ms);
+    }
     if (w->pin_core >= 0) fw_restore_thread_scheduling();
-    if (w->running) atomic_fetch_sub(w->running, 1);
 }
 
-/* Parse `-j` / `--jobs`: comma-separated counts or inclusive ranges (a-b),
- * matched positionally to the chain formats. `1-4` expands to 1,2,3,4; values
- * <= 0 fall back to 1 and values above the logical core count are capped.
+/* Parse `-j` / `--jobs`: comma-separated counts, inclusive ranges (a-b), or
+ * the token `all` (all logical cores), matched positionally to the chain
+ * formats. Omitted (-j not passed) means ALL logical cores for every format.
+ * `1-4` expands to 1,2,3,4; values <= 0 fall back to 1 and values above the
+ * logical core count are capped.
  * Returns the number of entries written, 0 for an empty spec, or -1 when the
  * spec is malformed. */
 static int parse_jobs(const char *spec, int hw, int *out, int cap) {
+    int all_n = hw > 0 ? hw : 1;
+    if (!spec) {
+        for (int i = 0; i < cap; ++i) out[i] = all_n;
+        return cap;
+    }
     for (int i = 0; i < cap; ++i) out[i] = 1;
-    if (!spec) return 0;
     if (!*spec) return -1;
     int n = 0;
     const char *p = spec;
@@ -860,23 +908,35 @@ static int parse_jobs(const char *spec, int hw, int *out, int cap) {
         while (*p == ' ' || *p == '\t') ++p;
         if (*p == '\0') return -1; /* empty token, trailing comma or blank spec */
         if (*p == '-') return -1; /* negative counts are not valid */
-        errno = 0;
-        char *end = NULL;
-        long a = strtol(p, &end, 10);
-        if (end == p || errno == ERANGE || a < 0) return -1;
-        p = end;
-        while (*p == ' ' || *p == '\t') ++p;
-        long b = a;
-        if (*p == '-') {
-            ++p;
+        long a = 0, b = 0;
+        int is_all = 0;
+        if ((*p == 'a' || *p == 'A') && (p[1] == 'l' || p[1] == 'L') && (p[2] == 'l' || p[2] == 'L') &&
+            (p[3] == '\0' || p[3] == ',' || p[3] == ' ' || p[3] == '\t')) {
+            is_all = 1;
+            a = all_n;
+            b = all_n;
+            p += 3;
             while (*p == ' ' || *p == '\t') ++p;
+        } else {
             errno = 0;
-            char *e2 = NULL;
-            b = strtol(p, &e2, 10);
-            if (e2 == p || errno == ERANGE || b < a) return -1;
-            p = e2;
+            char *end = NULL;
+            a = strtol(p, &end, 10);
+            if (end == p || errno == ERANGE || a < 0) return -1;
+            p = end;
             while (*p == ' ' || *p == '\t') ++p;
+            b = a;
+            if (*p == '-') {
+                ++p;
+                while (*p == ' ' || *p == '\t') ++p;
+                errno = 0;
+                char *e2 = NULL;
+                b = strtol(p, &e2, 10);
+                if (e2 == p || errno == ERANGE || b < a) return -1;
+                p = e2;
+                while (*p == ' ' || *p == '\t') ++p;
+            }
         }
+        (void)is_all;
         /* Keep consuming and validating the whole spec even after the chain
            slots are full, so a trailing invalid token can never slip through. */
         for (long v = a; n < cap; ++v) {
@@ -954,36 +1014,42 @@ static int build_only_chain(const char *csv, int *ids, int cap) {
  * worker index, bound core). Cursor-up escapes are used only on a real console
  * (see fw_stdout_is_tty), and the block is clipped to the console height so a
  * redraw can never scroll and desynchronise the line count. */
-/* One frame of the all-mode live block. Formats are walked one at a time, so
-   the block shows the format that currently owns the workers plus one line per
-   worker thread of that format; `wbase` is the worker's index in the global
-   slot numbering (used for the --pin mapping and the progress slot). */
-static void all_live_frame(int fmt_id, int fmt_idx, int fmt_total, int workers, int wbase,
-                           int pin_base, const fw_progress *prog, double timeout_s, int *drawn) {
+/* One frame of the all-mode live block: one line per pool thread, showing the
+   format that thread is currently carrying and the worker's live counters.
+   Idle pool threads (waiting for / finished with the queue) render as `--`. */
+static void all_live_frame(int pool_n, int pool_done, int pool_total, int pin_base,
+                           const all_task *tasks, const all_worker_arg *workers, double timeout_s,
+                           int *drawn) {
     int old_drawn = *drawn;
     if (old_drawn > 0) printf("\033[%dA", old_drawn);
     int rows = fw_screen_rows();
-    int budget = rows - 7; /* banner, section, note, format header and a couple of spare lines */
+    int budget = rows - 7;
     if (budget < 4) budget = 4;
-    int total = workers;
+    int total = pool_n;
     int shown = total;
     int clipped = 0;
     if (total > budget) {
-        shown = budget - 1; /* last line becomes the "and N more" note */
+        shown = budget - 1;
         clipped = 1;
     }
-    const fw_fmt *cf = fw_fmt_by_id(fmt_id);
     char head[192];
     snprintf(head, sizeof(head),
-             fw_tr("-- 格式 %d/%d: %s · %d worker（该格式跑完才轮到下一个）",
-                   "-- format %d/%d: %s · %d worker (the next format starts only after this one ends)"),
-             fmt_idx + 1, fmt_total, cf ? cf->name : "?", workers);
+             fw_tr("-- 线程池 %d worker · 任务 %d/%d 完成 · 动态领取格式，无格式屏障",
+                   "-- pool of %d workers · %d/%d tasks done · dynamic format queue, no format barrier"),
+             pool_n, pool_done, pool_total);
     printf("\r\033[K\033[2m%s\033[0m\n", head);
     for (int k = 0; k < shown; ++k) {
-        int t = wbase + k;
+        int t = atomic_load(&workers[k].cur_task);
         uint64_t steps = 0, us = 0;
         char text[120];
-        fw_progress_read(&prog[t], &steps, &us, text, sizeof(text));
+        text[0] = '\0';
+        const fw_fmt *f = NULL;
+        const fw_progress *pr = NULL;
+        if (t >= 0 && t < pool_total) {
+            f = tasks[t].f;
+            pr = &tasks[t].prog;
+            fw_progress_read(pr, &steps, &us, text, sizeof(text));
+        }
         char raw[48], grouped[64], rate[24], ts[24], tail[96], core[16];
         snprintf(raw, sizeof(raw), "%llu", (unsigned long long)steps);
         fw_group_commas(raw, grouped, sizeof(grouped));
@@ -999,14 +1065,10 @@ static void all_live_frame(int fmt_id, int fmt_idx, int fmt_total, int workers, 
         } else {
             snprintf(tail, sizeof(tail), "%s", ts);
         }
-        /* Pin target from the hard pinning of this mode (worker k -> base+k,
-           wrapping), with the core the worker actually ran on appended as a
-           mismatch mark: `c02*` means the affinity request has not taken
-           effect (yet, or at all). Every worker is pinned by default. */
         int hw = fw_logical_cores();
         int want = pin_base >= 0 ? (pin_base + k) % hw : -1;
-        int cpu = fw_progress_cpu(&prog[t]);
-        if (want > 999) want = 999; /* keep the column fixed-width even on absurd core counts */
+        int cpu = pr ? fw_progress_cpu(pr) : -1;
+        if (want > 999) want = 999;
         if (cpu > 999) cpu = 999;
         if (want >= 0)
             snprintf(core, sizeof(core), "c%02d%s", want, (cpu >= 0 && cpu != want) ? "*" : "");
@@ -1014,10 +1076,6 @@ static void all_live_frame(int fmt_id, int fmt_idx, int fmt_total, int workers, 
             snprintf(core, sizeof(core), "c%02d", cpu);
         else
             snprintf(core, sizeof(core), "--");
-        const fw_fmt *f = fw_fmt_by_id(fmt_id);
-        /* The block is redrawn with cursor-up, so a line that wraps would break
-           the line count; keep the value field inside 34 columns like the
-           single-format live line does. The table and --json keep the full text. */
         char disp[40];
         const char *src = text[0] ? text : "-";
         snprintf(disp, sizeof(disp), "%.34s", src);
@@ -1028,7 +1086,7 @@ static void all_live_frame(int fmt_id, int fmt_idx, int fmt_total, int workers, 
         }
         printf("\r\033[K\033[2m[%16s]\033[0m \033[1m%-11s\033[0m \033[2mw%d/%d %s\033[0m = %-26s "
                "\033[2m%s\033[0m  \033[32m%9s\033[0m steps/s\n",
-               grouped, f ? f->name : "?", k + 1, workers, core, disp, tail, rate);
+               grouped, f ? f->name : "--", k + 1, pool_n, core, disp, tail, rate);
     }
     int newdrawn = 1 + shown;
     if (clipped) {
@@ -1040,8 +1098,6 @@ static void all_live_frame(int fmt_id, int fmt_idx, int fmt_total, int workers, 
         printf("\r\033[K\033[2m%s\033[0m\n", note);
         newdrawn += 1;
     }
-    /* A later format may have fewer workers than the previous frame; wipe the
-       lines it no longer owns instead of leaving stale rows on screen. */
     if (newdrawn < old_drawn) {
         int extra = old_drawn - newdrawn;
         for (int e = 0; e < extra; ++e) printf("\r\033[K\033[1B");
@@ -1073,16 +1129,17 @@ static int run_all(void) {
     int jobs[32];
     int njobs = parse_jobs(g_opt.jobs_spec, fw_logical_cores(), jobs, n > 0 ? n : 1);
     if (njobs < 0) {
-        cui_error(fw_tr("错误：--jobs 规格无效（逗号分隔的计数或闭区间范围，如 1,3 或 1-4）",
-                        "error: invalid --jobs spec (comma-separated counts or inclusive ranges, e.g. 1,3 or 1-4)"));
+        cui_error(fw_tr("错误：--jobs 规格无效（逗号分隔的计数、闭区间范围或 all，如 1,3、1-4、all）",
+                        "error: invalid --jobs spec (comma-separated counts, inclusive ranges or all, e.g. 1,3, 1-4, all)"));
         return 2;
     }
     if (njobs == 0) {
         for (int i = 0; i < n; ++i) jobs[i] = 1;
     } else {
         /* A short list/range describes the leading formats; the last entry
-           carries on to the rest, so `-j 4` means four workers for every
-           format and `-j 1-4` ramps 1,2,3,4 and keeps 4 afterwards. */
+           carries on to the rest, so `-j 4` means four tasks per format and
+           `-j 1-4` ramps 1,2,3,4 and keeps 4 afterwards. `-j all` (and the
+           omitted default) means all logical cores per format. */
         for (int i = njobs; i < n; ++i) jobs[i] = jobs[njobs - 1];
     }
 
@@ -1094,15 +1151,12 @@ static int run_all(void) {
         if (f->kind == FK_DPD) want_dpd = 1;
         if (f->id == 15) want_dec128 = 1;
     }
-    /* critical width-broadcast notes: always on stderr, never on stdout, and not
-       silenced by --quiet (stdout stays machine-readable, the note stays visible) */
     if (want_dpd)
         cui_warn(fw_tr("DPD 为纯软件十进制数组运算，性能可能下降 20-30 倍",
                        "DPD is software decimal-array arithmetic, 20-30x slower"));
     if (want_dec128)
         cui_warn(fw_tr("dec128 每步 u256 大整数乘法，比 DPD128 慢 2-3 倍",
                        "dec128 uses u256 multiply per step, 2-3x slower than DPD128"));
-    /* interactive confirmation gate: only on a terminal, never in scripts */
     if (!g_opt.quiet && !g_assume_yes && fw_stdin_is_tty()) {
         int level = 0;
         if (want_dpd || want_dec128)
@@ -1148,73 +1202,44 @@ static int run_all(void) {
     }
 
     int per[32];
-    int nthreads = 0;
+    int total_tasks = 0;
     for (int i = 0; i < n; ++i) {
-        /* a format that failed to resolve gets no workers, so off[] stays exact */
         per[i] = fw_fmt_by_id(ids[i]) ? ((njobs > 0 && jobs[i] > 0) ? jobs[i] : 1) : 0;
-        nthreads += per[i];
+        total_tasks += per[i];
     }
-    /* Strong pinning is the default here: worker k of each format is bound to
-       core (pin_base + k) % logical cores. `--pin <base>` only shifts the base;
-       without it every format's single worker runs on core 0. */
+    int hw = fw_logical_cores();
+    if (hw < 1) hw = 1;
+    int pool_n = total_tasks < hw ? total_tasks : hw;
+    if (pool_n < 1) pool_n = 1;
     int pin_base = g_pin_core >= 0 ? g_pin_core : 0;
 
-    worker_arg *args = (worker_arg *)calloc((size_t)nthreads, sizeof(worker_arg));
-    fw_thread **threads = (fw_thread **)calloc((size_t)nthreads, sizeof(fw_thread *));
-    fw_result *agg = (fw_result *)calloc((size_t)n, sizeof(fw_result));
-    fw_progress *prog = (fw_progress *)calloc((size_t)nthreads, sizeof(fw_progress));
-    if (!args || !threads || !agg || !prog) {
-        free(args);
+    all_task *tasks = (all_task *)calloc((size_t)(total_tasks > 0 ? total_tasks : 1), sizeof(all_task));
+    all_worker_arg *workers = (all_worker_arg *)calloc((size_t)pool_n, sizeof(all_worker_arg));
+    fw_thread **threads = (fw_thread **)calloc((size_t)pool_n, sizeof(fw_thread *));
+    fw_result *agg = (fw_result *)calloc((size_t)(n > 0 ? n : 1), sizeof(fw_result));
+    if (!tasks || !workers || !threads || !agg) {
+        free(tasks);
+        free(workers);
         free(threads);
         free(agg);
-        free(prog);
         return 1;
     }
-    int off[32];
-    {
-        int acc = 0;
-        for (int i = 0; i < n; ++i) {
-            off[i] = acc;
-            acc += per[i];
-        }
-    }
 
-    /* ALL mode has no single owner of the progress register: every worker keeps its
-       own result block, so the process-global mirror is switched off for the run. */
-    g_progress_mirror = false;
-
-    /* -l N repeats the whole chain N times; an endless chain has no stop button in
-       this mode (there is no monitor loop), so -1 is rejected instead of hanging. */
     if (g_opt.loop_count < 0) {
         cui_error(fw_tr("错误：-m all 不支持 -l -1 无限循环，请改用 -l N 或单格式模式",
                         "error: -m all does not support -l -1; use -l N or single-format mode"));
-        free(args);
+        free(tasks);
+        free(workers);
         free(threads);
         free(agg);
-        free(prog);
         return 2;
     }
     int passes = g_opt.loop_count > 1 ? g_opt.loop_count : 1;
 
-    int bestk[32];
-    for (int i = 0; i < n; ++i) {
-        bestk[i] = -1;
-        const fw_fmt *f = fw_fmt_by_id(ids[i]);
-        if (f) snprintf(agg[i].name, sizeof(agg[i].name), "%s", f->name);
-    }
-
-    /* Human output starts before the workers do: ALL mode has no per-step monitor,
-       so a slow chain (delay_ms) would otherwise leave the terminal blank for
-       minutes and look like a dead process. */
+    /* Human output starts before the workers do. */
     bool human = !g_json && !g_opt.quiet;
     const char *live_env = getenv("EAFRDT_LIVE");
     bool live_ui = human && (live_env ? atoi(live_env) != 0 : fw_stdout_is_tty());
-    /* Before a worker publishes anything its slot's core is unknown, not CPU 0;
-       without this the very first frame would paint a bogus mismatch mark. */
-    if (live_ui)
-        for (int t = 0; t < nthreads; ++t) atomic_store(&prog[t].cpu, -1);
-    /* -r 0 means "every step" in single mode, which has no meaning for a block
-       that redraws N lines; fall back to 1 s and say so. */
     long long live_ms = g_opt.refresh_ms > 0 ? g_opt.refresh_ms : 1000;
     int drawn = 0;
     if (human) {
@@ -1224,113 +1249,143 @@ static int run_all(void) {
         for (int i = 0; i < n; ++i)
             if (per[i] > maxw) maxw = per[i];
         snprintf(s2, sizeof(s2),
-                 fw_tr("%d 种格式 · 格式串行 · 每格式至多 %d worker · %s · delay %.3f ms · timeout %d s · 起点 %s",
-                       "%d formats · one format at a time · up to %d worker(s) per format · %s · delay %.3f ms · timeout %d s · start %s"),
-                 n, maxw,
+                 fw_tr("%d 种格式 · 动态线程池 %d worker · %d 个格式任务 · 每格式至多 %d 任务 · %s · delay %.3f ms · timeout %d s · 起点 %s",
+                       "%d formats · dynamic pool of %d workers · %d format tasks · up to %d tasks per format · %s · delay %.3f ms · timeout %d s · start %s"),
+                 n, pool_n, total_tasks, maxw,
                  g_opt.only_csv && *g_opt.only_csv ? fw_tr("--only 子集", "--only subset")
                                                    : fw_tr("默认链", "default chain"),
                  g_opt.delay_ms, (int)g_timeout_sec, start_kind_name(g_opt.start_kind));
         cui_banner(s1, s2);
-        cui_section(fw_tr("-m all 逐格式遍历", "-m all serial walk"));
+        cui_section(fw_tr("-m all 线程池遍历", "-m all worker-pool walk"));
         if (!live_ui) cui_table_header();
         if (live_ui) {
             snprintf(s1, sizeof(s1),
-                     fw_tr("格式逐个串行：每种格式起自己的 worker（-j 指定，默认 1；共 %d 个槽位），当前格式跑完才轮到下一个；实时块每 %lld ms 刷新一次，每线程一行",
-                           "formats run one at a time: each format gets its own workers (-j, default 1; %d slots in total) and the next format starts only after the current one ends; the live block refreshes every %lld ms, one line per thread"),
-                     nthreads, live_ms);
+                     fw_tr("线程池动态领取格式任务：每个线程一次只跑一个格式，跑完立即领取下一个，不等其他格式结束；默认 -j ALL（全部逻辑核任务），实时块每 %lld ms 刷新一次，每线程一行",
+                           "dynamic format-task queue: each worker runs one format at a time and immediately claims the next when done, never waiting for other formats; default -j ALL (all logical cores), live block refreshes every %lld ms, one line per thread"),
+                     live_ms);
         } else {
-            snprintf(s1, sizeof(s1),
-                     fw_tr("格式逐个串行：每种格式起自己的 worker（-j 指定，默认 1；共 %d 个槽位），当前格式跑完才轮到下一个；stdout 不是终端，实时块关闭，结果在结束后一次打印",
-                           "formats run one at a time: each format gets its own workers (-j, default 1; %d slots in total) and the next format starts only after the current one ends; stdout is not a terminal, live block off, rows print at the end"),
-                     nthreads);
+            snprintf(s1, sizeof(s1), "%s",
+                     fw_tr("线程池动态领取格式任务：每个线程一次只跑一个格式，跑完立即领取下一个，不等其他格式结束；默认 -j ALL（全部逻辑核任务），stdout 不是终端，实时块关闭，结果在结束后一次打印",
+                           "dynamic format-task queue: each worker runs one format at a time and immediately claims the next when done, never waiting for other formats; default -j ALL (all logical cores), stdout is not a terminal, live block off, rows print at the end"));
         }
         cui_note(s1);
         {
-            int hw = fw_logical_cores();
             snprintf(s1, sizeof(s1),
-                     fw_tr("强绑核：每格式 worker k → 逻辑核 (%d+k) mod %d，逐线程固定，结束复位",
-                           "hard pinning: worker k of each format -> core (%d+k) mod %d, fixed per thread, released on exit"),
+                     fw_tr("强绑核：线程 k → 逻辑核 (%d+k) mod %d，逐线程固定，结束复位",
+                           "hard pinning: worker thread k -> core (%d+k) mod %d, fixed per thread, released on exit"),
                      pin_base, hw);
+            cui_note(s1);
+        }
+        if (g_opt.thread_summary)
+            cui_note(fw_tr("每线程总汇：开启（结束后按线程输出任务数/步数/耗时/步率）",
+                           "per-thread summary: on (after the run, print tasks/steps/elapsed/rate per thread)"));
+        if (g_opt.sleep_ms > 0) {
+            snprintf(s1, sizeof(s1), fw_tr("进程休眠：任务间 %.0f ms（默认随系统，范围 10~1000 ms）",
+                                           "process sleep: %.0f ms between tasks (default system, range 10..1000 ms)"),
+                     (double)g_opt.sleep_ms);
             cui_note(s1);
         }
         fflush(stdout);
     }
 
-    double t0 = fw_now_ms();
-    _Atomic int running = 0;
-    for (int pass = 0; pass < passes; ++pass) {
-        /* Format-serial scheduling: only the workers of the current format are
-           alive; the next format in the chain is started after every worker of
-           this format has finished and been joined. */
+    /* Materialize the task queue format-major: all copies of format 0 first,
+       then format 1, ... Pool threads pull from this single atomic cursor. */
+    {
+        int t = 0;
         for (int i = 0; i < n; ++i) {
             const fw_fmt *f = fw_fmt_by_id(ids[i]);
             if (!f) continue;
             fw_val start = fw_val_from_double(f, isfinite(g_opt.start_val) ? g_opt.start_val : 1.0,
                                               g_opt.start_kind, NULL);
             fw_val fac = fw_val_factor(f, g_opt.factor, g_opt.step_mode);
-            int base = off[i];
-            int nw = per[i];
-            atomic_store(&running, 0);
-            for (int k = 0; k < nw; ++k) {
-                int t = base + k;
-                args[t].f = f;
-                args[t].start = start;
-                args[t].fac = fac;
-                args[t].sm = g_opt.step_mode;
-                args[t].delay_ms = g_opt.delay_ms;
-                args[t].live = false;
-                args[t].slot = i;
-                args[t].prog = live_ui ? &prog[t] : NULL;
-                args[t].running = live_ui ? &running : NULL;
-                args[t].pin_core = (pin_base + k) % fw_logical_cores();
-                if (live_ui) atomic_fetch_add(&running, 1);
-                threads[t] = fw_thread_start(worker_main, &args[t]);
-                /* A thread that never started must not leave the counter up, or the
-                   render loop below would wait for it forever. */
-                if (!threads[t] && live_ui) atomic_fetch_sub(&running, 1);
-            }
-            if (live_ui) {
-                /* Draw a frame as soon as the format starts, then poll in short
-                   slices: sleeping a whole refresh interval here would make a
-                   finished format drag the wall clock up to the next tick. */
-                double interval = (double)live_ms;
-                double due = fw_now_ms() + interval;
-                all_live_frame(ids[i], i, n, nw, base, pin_base, prog,
-                               (double)g_timeout_sec, &drawn);
-                while (atomic_load(&running) > 0) {
-                    double now = fw_now_ms();
-                    if (now >= due) {
-                        all_live_frame(ids[i], i, n, nw, base, pin_base, prog,
-                                       (double)g_timeout_sec, &drawn);
-                        due = now + interval;
-                    } else {
-                        double d = due - now;
-                        fw_sleep_ms(d > 1.0 ? 1.0 : d);
-                    }
-                }
-            }
-            for (int k = 0; k < nw; ++k) {
-                int t = base + k;
-                if (threads[t]) fw_thread_join(threads[t]);
-                threads[t] = NULL;
-            }
-            for (int k = 0; k < nw; ++k) {
-                int t = base + k;
-                int s = args[t].slot;
-                fw_u128_add(&agg[s].steps, &args[t].res.steps);
-                if (args[t].res.elapsed_ms > agg[s].elapsed_ms) agg[s].elapsed_ms = args[t].res.elapsed_ms;
-                if (bestk[s] < 0 || fw_u128_cmp(&args[t].res.steps, &args[bestk[s]].res.steps) > 0)
-                    bestk[s] = t;
+            for (int k = 0; k < per[i]; ++k) {
+                tasks[t].f = f;
+                tasks[t].start = start;
+                tasks[t].fac = fac;
+                tasks[t].sm = g_opt.step_mode;
+                tasks[t].delay_ms = g_opt.delay_ms;
+                tasks[t].fmt_slot = i;
+                tasks[t].copy_idx = k;
+                tasks[t].copy_total = per[i];
+                atomic_store(&tasks[t].prog.cpu, -1);
+                t++;
             }
         }
+    }
+    all_pool pool;
+    pool.tasks = tasks;
+    pool.ntasks = total_tasks;
+    atomic_store(&pool.next_task, 0);
+    atomic_store(&pool.remaining, total_tasks);
+    pool.sleep_ms = g_opt.sleep_ms > 0 ? (double)g_opt.sleep_ms : 0.0;
+
+    double t0 = fw_now_ms();
+    int started = 0;
+    for (int k = 0; k < pool_n; ++k) {
+        workers[k].id = k;
+        workers[k].pin_core = (pin_base + k) % hw;
+        workers[k].pool = &pool;
+        atomic_store(&workers[k].cur_task, -1);
+        fw_u128_zero(&workers[k].t_steps);
+        workers[k].t_tasks = 0;
+        workers[k].t_elapsed_ms = 0.0;
+        workers[k].last_fmt = -1;
+        workers[k].last_reason = -1;
+        workers[k].last_value[0] = '\0';
+        threads[k] = fw_thread_start(all_worker_main, &workers[k]);
+        if (threads[k]) started++;
+    }
+    if (started == 0) {
+        cui_error(fw_tr("错误：无法启动任何 worker 线程", "error: could not start any worker thread"));
+        free(tasks);
+        free(workers);
+        free(threads);
+        free(agg);
+        return 1;
+    }
+
+    if (live_ui) {
+        double interval = (double)live_ms;
+        double due = fw_now_ms() + interval;
+        all_live_frame(pool_n, total_tasks - atomic_load(&pool.remaining), total_tasks, pin_base,
+                       tasks, workers, (double)g_timeout_sec, &drawn);
+        while (atomic_load(&pool.remaining) > 0) {
+            double now = fw_now_ms();
+            if (now >= due) {
+                all_live_frame(pool_n, total_tasks - atomic_load(&pool.remaining), total_tasks,
+                               pin_base, tasks, workers, (double)g_timeout_sec, &drawn);
+                due = now + interval;
+            } else {
+                double d = due - now;
+                fw_sleep_ms(d > 1.0 ? 1.0 : d);
+            }
+        }
+    }
+    for (int k = 0; k < pool_n; ++k) {
+        if (threads[k]) fw_thread_join(threads[k]);
+        threads[k] = NULL;
     }
     double wall = fw_now_ms() - t0;
     if (live_ui) all_live_clear(drawn);
 
+    int bestk[32];
+    for (int i = 0; i < n; ++i) {
+        bestk[i] = -1;
+        const fw_fmt *f = fw_fmt_by_id(ids[i]);
+        if (f) snprintf(agg[i].name, sizeof(agg[i].name), "%s", f->name);
+    }
+    for (int t = 0; t < total_tasks; ++t) {
+        int i = tasks[t].fmt_slot;
+        if (i < 0 || i >= n) continue;
+        fw_u128_add(&agg[i].steps, &tasks[t].res.steps);
+        if (tasks[t].res.elapsed_ms > agg[i].elapsed_ms) agg[i].elapsed_ms = tasks[t].res.elapsed_ms;
+        if (bestk[i] < 0 || fw_u128_cmp(&tasks[t].res.steps, &tasks[bestk[i]].res.steps) > 0)
+            bestk[i] = t;
+    }
     for (int i = 0; i < n; ++i) {
         if (bestk[i] < 0) continue;
-        agg[i].reason = args[bestk[i]].res.reason;
-        snprintf(agg[i].cur_value, sizeof(agg[i].cur_value), "%s", args[bestk[i]].res.cur_value);
+        agg[i].reason = tasks[bestk[i]].res.reason;
+        snprintf(agg[i].cur_value, sizeof(agg[i].cur_value), "%s", tasks[bestk[i]].res.cur_value);
     }
 
     if (g_json) {
@@ -1347,16 +1402,16 @@ static int run_all(void) {
         char stot[40];
         fw_u128_to_dec(&total, stot, sizeof(stot));
         double rtot = strtod(stot, NULL);
-        snprintf(buf, sizeof(buf), ",\"total_steps\":%s,\"overall_rate\":%.3f,\"formats\":[",
-                 stot, wall > 0.0 ? rtot / (wall / 1000.0) : 0.0);
+        snprintf(buf, sizeof(buf),
+                 ",\"total_steps\":%s,\"overall_rate\":%.3f,\"pool_threads\":%d,\"process_sleep_ms\":%d,\"formats\":[",
+                 stot, wall > 0.0 ? rtot / (wall / 1000.0) : 0.0, pool_n, g_opt.sleep_ms);
         sb_put(&sb, buf);
         for (int i = 0; i < n; ++i) {
             char s[40];
             fw_u128_to_dec(&agg[i].steps, s, sizeof(s));
             snprintf(buf, sizeof(buf),
                      "%s{\"format\":\"%s\",\"steps\":%s,\"reason\":\"%s\",\"elapsed_ms\":%.3f}",
-                     i ? "," : "", agg[i].name, s, fw_reason_token(agg[i].reason),
-                     agg[i].elapsed_ms);
+                     i ? "," : "", agg[i].name, s, fw_reason_token(agg[i].reason), agg[i].elapsed_ms);
             sb_put(&sb, buf);
         }
         sb_put(&sb, "],\"workers\":[");
@@ -1364,7 +1419,27 @@ static int run_all(void) {
             snprintf(buf, sizeof(buf), "%s%d", i ? "," : "", per[i]);
             sb_put(&sb, buf);
         }
-        sb_put(&sb, "]}\n");
+        sb_put(&sb, "]");
+        if (g_opt.thread_summary) {
+            sb_put(&sb, ",\"threads\":[");
+            for (int k = 0; k < pool_n; ++k) {
+                char s[40];
+                fw_u128_to_dec(&workers[k].t_steps, s, sizeof(s));
+                double el = workers[k].t_elapsed_ms;
+                double rate = el > 0.0 ? strtod(s, NULL) / (el / 1000.0) : 0.0;
+                snprintf(buf, sizeof(buf),
+                         "%s{\"thread\":%d,\"core\":%d,\"tasks\":%d,\"steps\":%s,\"elapsed_ms\":%.3f,\"rate\":%.3f,"
+                         "\"last_format\":\"%s\",\"last_reason\":\"%s\",\"last_value\":\"",
+                         k ? "," : "", k + 1, workers[k].pin_core, workers[k].t_tasks, s, el, rate,
+                         workers[k].last_fmt >= 0 && workers[k].last_fmt < n ? agg[workers[k].last_fmt].name : "",
+                         fw_reason_token(workers[k].last_reason));
+                sb_put(&sb, buf);
+                json_escaped(&sb, workers[k].last_value);
+                sb_put(&sb, "\"}");
+            }
+            sb_put(&sb, "]");
+        }
+        sb_put(&sb, "}\n");
         fputs(sb_str(&sb), stdout);
         sb_free(&sb);
     } else {
@@ -1390,15 +1465,40 @@ static int run_all(void) {
             rate_str(overall, rtot, sizeof(rtot));
             cui_table_total(stot, wall, rtot);
             ms_str(wall, wt, sizeof(wt));
-            snprintf(s1, sizeof(s1), fw_tr("墙钟 %s · 合计 %s 步 · %.2f worker/格式 · 格式串行 · 循环 %d 轮", "wall %s · %s steps · %.2f workers/format · formats serial · %d pass(es)"),
-                     wt, stot, n > 0 ? (double)nthreads / (double)n : 0.0, passes);
+            snprintf(s1, sizeof(s1),
+                     fw_tr("墙钟 %s · 合计 %s 步 · %d worker · %d 任务 · 动态领取无格式屏障 · 循环 %d 轮",
+                           "wall %s · %s steps · %d workers · %d tasks · dynamic queue, no format barrier · %d pass(es)"),
+                     wt, stot, pool_n, total_tasks, passes);
             cui_note(s1);
+            if (g_opt.thread_summary) {
+                cui_section(fw_tr("每线程总汇", "per-thread summary"));
+                printf("%s%-6s %-5s %-7s %-18s %-12s %-14s %-11s %s%s\n", "\033[2m",
+                       fw_tr("线程", "thread"), fw_tr("核", "core"), fw_tr("任务", "tasks"),
+                       fw_tr("步数", "steps"), fw_tr("耗时", "elapsed"), fw_tr("步率", "rate"),
+                       fw_tr("末格式", "last"), fw_tr("末值", "value"), "\033[0m");
+                for (int k = 0; k < pool_n; ++k) {
+                    char raw[48], grouped[64], el[24], rs[24];
+                    fw_u128_to_dec(&workers[k].t_steps, raw, sizeof(raw));
+                    fw_group_commas(raw, grouped, sizeof(grouped));
+                    ms_str(workers[k].t_elapsed_ms, el, sizeof(el));
+                    rate_str(workers[k].t_elapsed_ms > 0.0
+                                 ? strtod(raw, NULL) / (workers[k].t_elapsed_ms / 1000.0)
+                                 : 0.0,
+                             rs, sizeof(rs));
+                    const char *lf = (workers[k].last_fmt >= 0 && workers[k].last_fmt < n)
+                                         ? agg[workers[k].last_fmt].name
+                                         : "-";
+                    printf("\033[1m%-6d\033[0m c%02d   %-7d %-18s %-12s %-14s %-11s %s\n", k + 1,
+                           workers[k].pin_core, workers[k].t_tasks, grouped, el, rs, lf,
+                           workers[k].last_value[0] ? workers[k].last_value : "-");
+                }
+            }
         }
     }
+    free(tasks);
+    free(workers);
     free(threads);
-    free(args);
     free(agg);
-    free(prog);
     return 0;
 }
 
@@ -1500,6 +1600,43 @@ static int parse_options(int argc, char **argv) {
                 return 2;
             }
             g_opt.jobs_spec = argv[++i];
+            continue;
+        }
+        if (!strcmp(a, "--thread-summary") || !strcmp(a, "--threads-summary") ||
+            !strcmp(a, "--show-threads") || !strcmp(a, "--per-thread")) {
+            g_opt.thread_summary = true;
+            continue;
+        }
+        if (!strcmp(a, "--sleep") || !strcmp(a, "--sleep-ms") || !strcmp(a, "--process-sleep")) {
+            if (i + 1 >= argc) {
+                cui_error(fw_tr("错误：--sleep 需要一个值（system|auto 或 10~1000 毫秒）",
+                                "error: --sleep needs a value (system|auto or 10..1000 ms)"));
+                return 2;
+            }
+            const char *sv = argv[++i];
+            char low[32];
+            size_t ln = strlen(sv);
+            if (ln == 0 || ln >= sizeof(low)) {
+                cui_error(fw_tr("错误：--sleep 值无效（system|auto 或 10~1000 毫秒）",
+                                "error: invalid --sleep value (system|auto or 10..1000 ms)"));
+                return 2;
+            }
+            for (size_t z = 0; z < ln; ++z) low[z] = (char)tolower((unsigned char)sv[z]);
+            low[ln] = '\0';
+            if (!strcmp(low, "system") || !strcmp(low, "auto") || !strcmp(low, "default")) {
+                g_opt.sleep_ms = 0;
+            } else {
+                long long v = 0;
+                if (!parse_int_arg(sv, &v) || v < 0) {
+                    cui_error(fw_tr("错误：--sleep 需要 system|auto 或非负整数毫秒",
+                                    "error: --sleep needs system|auto or a non-negative integer ms"));
+                    return 2;
+                }
+                if (v < 10) v = 10;
+                if (v > 1000) v = 1000;
+                g_opt.sleep_ms = (int)v;
+            }
+            g_opt.sleep_explicit = true;
             continue;
         }
         if (!strcmp(a, "--only") || !strcmp(a, "--modes")) {
@@ -1815,9 +1952,10 @@ int main(int argc, char **argv) {
         fw_teardown_on_exit();
         return 2;
     }
-    if (strcmp(g_opt.mode, "all") != 0 && (g_opt.only_csv || g_opt.jobs_spec)) {
+    if (strcmp(g_opt.mode, "all") != 0 && (g_opt.only_csv || g_opt.jobs_spec || g_opt.sleep_explicit || g_opt.thread_summary)) {
         g_json = false;
-        cui_error(fw_tr("错误：--only/--jobs 仅在 -m all 有效", "error: --only/--jobs apply only to -m all"));
+        cui_error(fw_tr("错误：--only/--jobs/--sleep/--thread-summary 仅在 -m all 有效",
+                        "error: --only/--jobs/--sleep/--thread-summary apply only to -m all"));
         fw_teardown_on_exit();
         return 2;
     }
