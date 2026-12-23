@@ -282,6 +282,28 @@ $m17p = $m17t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
 Check ($ec -eq 0 -and $m17p -match 'FP16\s+w1/2\s+c00') "M17 pinned worker rows carry their assigned core"
 Check ($m17p -match 'FP16\s+w2/2\s+c01') "M18 second worker takes the next core"
 
+# M19-M22: -m all walks the chain format by format. Only one format owns the
+# workers at a time, the next format starts after the previous one ended, and
+# the live loop must leave as soon as the workers do instead of sleeping out
+# the whole refresh interval.
+$m19 = Join-Path $TmpDir 'm19.out'
+$env:EAFRDT_LIVE = '1'
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f16','-j','1','--steps','24','-y','--refresh','100') $m19 (Join-Path $TmpDir 'm19.err')
+$env:EAFRDT_LIVE = $null
+$m19t = if (Test-Path $m19) { Get-Content $m19 -Raw } else { '' }
+$m19p = $m19t -replace ("$esc\[[0-9;]*[A-Za-z]"), ''
+Check ($ec -eq 0 -and $m19p.Contains('格式 1/2: FP32') -and $m19p.Contains('格式 2/2: FP16')) "M19 live block names the format currently owning the workers"
+Check ($m19p.Contains('格式 1/2: FP32') -and $m19p.IndexOf('格式 2/2: FP16') -gt $m19p.IndexOf('格式 1/2: FP32')) "M20 formats advance one after another (FP32 then FP16)"
+Check ($m19p.Contains('格式逐个串行')) "M21 all-mode announces the one-format-at-a-time order"
+
+$m22 = Join-Path $TmpDir 'm22.out'
+$env:EAFRDT_LIVE = '1'
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$ec = Invoke-Cli @('0','-m','all','--only','f16','--steps','24','-y') $m22 (Join-Path $TmpDir 'm22.err')
+$m22ms = $sw.ElapsedMilliseconds
+$env:EAFRDT_LIVE = $null
+Check ($ec -eq 0 -and $m22ms -lt 900) "M22 live block does not hold the join for a whole refresh interval (ms=$m22ms)"
+
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }
 exit 0

@@ -7,7 +7,7 @@
 
 ea-FRDT (Extreme Architecture - Floating-point Rigorous Devil Test) is a C23 command-line floating-point stress tool. It starts from a floating-point value and steps repeatedly (multiply by a factor, multiply by relative ULP, add absolute ULP, or subtract absolute ULP), printing the result at each step (or staying quiet under `-q`) until the format overflows to infinity, underflows to zero, reaches the `2^120` safety counter, times out, or stops with no progress. The tool does not report GFLOPS. It answers one question: **at which step, with which bit pattern, and after how many operations does this format break**.
 
-It supports 17 formats through six engine kinds registered in one table: `FK_BIN` (fp4/fp6/fp8-e4m3/fp8-e5m2/f16/bf16/tf32/f32/f64), `FK_X87`, `FK_Q128` (binary128), `FK_DEC` (dec32/dec64), `FK_BIGDEC` (dec128) and `FK_DPD` (dpd32/64/128). Every kind steps with integer significand arithmetic — no `float`, `double` or `long double` participates in a step. Concurrent mode (`-m all`) starts `-j` workers per chain format (1 by default), each running the full chain, with no affinity and no priority boost by default; `--pin <base>` binds worker t to logical core `(base + t) % logical_cores`.
+It supports 17 formats through six engine kinds registered in one table: `FK_BIN` (fp4/fp6/fp8-e4m3/fp8-e5m2/f16/bf16/tf32/f32/f64), `FK_X87`, `FK_Q128` (binary128), `FK_DEC` (dec32/dec64), `FK_BIGDEC` (dec128) and `FK_DPD` (dpd32/64/128). Every kind steps with integer significand arithmetic — no `float`, `double` or `long double` participates in a step. Concurrent mode (`-m all`) walks the chain one format at a time: each format starts `-j` workers (1 by default) running its full chain, and the next format begins only after the current one has ended; no affinity and no priority boost by default, and `--pin <base>` binds worker slot t to logical core `(base + t) % logical_cores`.
 
 ## The 17 formats
 
@@ -62,7 +62,7 @@ src/
   fw_cui.c          Terminal presentation
   fw_plat.c         Win32 / POSIX platform layer + worker threads
   main.c            main(), option parsing (including --pairwise/--probe), single-format dispatch,
-                    256-byte schema v2 header, ALL-mode worker pool, JSON, self-test
+                    256-byte schema v2 header, ALL-mode per-format worker scheduling, JSON, self-test
 ```
 
 ## Core data structures
@@ -77,7 +77,7 @@ src/
 
 **FK_BIN / FK_X87 / FK_Q128**: the registry row supplies `E`/`M`/`bias`; `bin_from_double`/`bin_mul`/`bin_ulp` work on sign/exponent/mantissa integers with explicit overflow/underflow/normalize/subnormal handling. `q128_mul` forms an exact 224-bit product with `fw_u256_mul` and rounds once (guard + sticky, half-to-even); `x87_mul` and `q128_mul` both avoid `long double`.
 
-**Worker state (ALL mode)**: one parameter block and one result block per worker, copied by value at start; a worker only writes its own block, and the main thread reads them after join, so there are no locks and no shared mutable counters.
+**Worker state (ALL mode)**: one parameter block and one result block per worker, copied by value at start; a worker only writes its own block, and the main thread reads them after joining the current format's workers (the next format starts only afterwards), so there are no locks and no shared mutable counters.
 
 ## Step modes
 
@@ -100,17 +100,17 @@ src/
 
 The first positional argument is `delay_ms` (throttle), not the start value.
 
-## Concurrency model
+## Format-serial concurrency model
 
 In `-m all`:
 
 1. Parse `--only`; otherwise build the default 13-format chain (DPD32/64/128 and Dec128 omitted).
 2. Gather warnings; if the chain includes DPD or Dec128, a level-2 red `[!!!]` confirmation prints and waits up to 10 s for `y`; other keys/timeout return `cancelled`. (This unified confirmation runs in `-m all`.)
 3. Print CPU brand (CPUID leaf `0x80000002–4`), logical core count; physical count via `GetLogicalProcessorInformation` on Windows, `0` (skipped) on Linux.
-4. Spawn workers per `-j` (`1`, `1,3,5`, `1-4`, `1,3-5`); empty spec = all logical cores; out-of-range ids dropped.
-5. With `--pin <base>` each worker binds itself: worker t of the chain takes `(base + t) % logical_cores` (Windows `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`, failure degrades to unpinned); without `--pin` nothing is bound. `--boost`/`--preset iron` stay rejected in this mode. Workers receive value-copies of the chain and parameters.
-6. The section header, column header and the "started N workers" note print **before** any thread starts; the monitor refreshes every `-r` ms (`1000` by default in `-m all`) with one line per thread — `[steps] Format wK/N cXX = value elapsed steps/s` — height-capped to the terminal, and the whole block stays off when `stdout` is not a terminal.
-7. On completion the live block is erased and the summary table is printed where it stood: one row per format (steps, elapsed, rate, exit reason, final value), a `total` row and a wall-clock footnote.
+4. Per-format worker counts come from `-j` (`3`, `1,3`; omitted = 1 per format; non-positive values fall back to 1, values above the logical core count are capped, extra entries ignored). With `--pin <base>` each worker binds itself: worker slot t of the chain takes `(base + t) % logical_cores` (Windows `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`, failure degrades to unpinned); without `--pin` nothing is bound. `--boost`/`--preset iron` stay rejected in this mode.
+5. Scheduling walks the chain **format by format**: for each format in order — spawn its `per[i]` workers → if the live block is on, poll in ≤1 ms slices and redraw every `-r` ms → `fw_thread_join` all of them → aggregate that row → only then move to the next format. At any moment the workers of exactly one format are alive.
+6. The section header, column header and the "formats run one at a time" note print **before** any thread starts; the live block opens with `-- format i/N: NAME · K worker (the next format starts only after the current one ends)` followed by one line per thread — `[steps] Format wK/N cXX = value elapsed steps/s` — height-capped to the terminal (7 rows reserved), and the whole block stays off when `stdout` is not a terminal.
+7. Once every format has finished the live block is erased and the summary table is printed where it stood: one row per format (steps, elapsed, rate, exit reason, final value), a `total` row and a wall-clock footnote.
 8. Time display is layered Y/M/D/H/M/S/ms; all layers render as duration grows.10. Loop display: `-l 1` omits `loop=`; `-l N` shows `loop=current/total`; `-l -1` shows `loop=current`.
 
 ## BID path
@@ -145,7 +145,7 @@ The step counter is `fw_u128` (two 64-bit words with hand-rolled carry, no `__in
 
 - Engineering notation (default), 6 mantissa digits; `-f sci`, `-f full`; `-d`/`--digits` controls decimals (`-1` = full, range `0..100`).
 - `--bits hex|bin|off` (`--showbits`) appends the bit pattern in parentheses; `bin` groups sign/exponent/coefficient.
-- `--json` emits one machine-readable object (implies quiet); `--dump <file>` applies to single-format mode only: it writes a 256-byte schema v2 fixed header plus per-step records, with a header CRC-32, a payload CRC-32, and explicit payload length/record geometry; `python dump_inspect.py <file>` verifies both CRCs and length. `-m all` runs concurrent mixed-width workers and does not serialize records; it emits only an empty header stub with flags bit2=empty.
+- `--json` emits one machine-readable object (implies quiet); `--dump <file>` applies to single-format mode only: it writes a 256-byte schema v2 fixed header plus per-step records, with a header CRC-32, a payload CRC-32, and explicit payload length/record geometry; `python dump_inspect.py <file>` verifies both CRCs and length. `-m all` walks formats one at a time with differing record widths and does not serialize records; it emits only an empty header stub with flags bit2=empty.
 - Bilingual UI via `--lang zh|en` (default `zh`).
 - Every single-format run closes with one `TOTAL <n> steps · <reason> · wall <t>` footer (`print_run_summary`, shared by the template driver and the hand-written DPD loop): `-q` keeps only that line, `--dump`/`--dump-events` imply quiet but keep it, `--json` omits it; `-m all` never prints it and still ends with its summary table.
 
@@ -210,6 +210,6 @@ Requires C23 (GCC 13+ or Clang 16+); `CMakeLists.txt` aborts with `FATAL_ERROR` 
 - `fw_u256` implements what the engines need (multiply, shift, add-at, div10, compare, decimal conversion) and nothing else; there is no general 256-bit division.
 - DPD declet chaining uses a fixed-length symmetric pack/unpack sub-unit with a real pack→unpack self-check.
 - The tree uses no `__int128` anywhere: the step counter, the x87/fp128 112×112 mantissa products and the dec128 coefficient packing all run through the hand-rolled u128/u256 in `src/fw_num.c`. x87 stores one 64-bit mantissa word plus a small integer exponent, no `long double`.
-- `eafrdt_walk` serialises concurrent callers internally, so two walks never run in parallel inside one process; the CLI's ALL mode uses its own worker pool instead of the ABI.
+- `eafrdt_walk` serialises concurrent callers internally, so two walks never run in parallel inside one process; the CLI's ALL mode uses its own per-format worker scheduling instead of the ABI.
 - No MSVC, no GPU offload, no WebAssembly target.
 - Physical core count on Linux returns `0` (display skipped); Windows uses `GetLogicalProcessorInformation`.

@@ -30,7 +30,7 @@ This document lists every command-line parameter of `ea-FRDT`, its default value
 
 | Flag | Short | Default | Description |
 |---|---|---|---|
-| `--mode <m>` | `-m` | `f32` | Select floating-point format. See the list below. `all` = run the default 13-format chain concurrently (DPD32/DPD64/DPD128 and Dec128[BID] omitted; add via `--only`). |
+| `--mode <m>` | `-m` | `f32` | Select floating-point format. See the list below. `all` = run the default 13-format chain one format at a time in chain order (DPD32/DPD64/DPD128 and Dec128[BID] omitted; add via `--only`); the next format starts only after the current one ends. |
 
 ### Full list of 17 formats
 
@@ -75,11 +75,11 @@ This document lists every command-line parameter of `ea-FRDT`, its default value
 
 The `system` block of both the single-format and the `-m all` JSON used to report `"cpp_std"`. In the C23 tree the key is `"c_std":"c23"` and `cpp_std` is simply absent — no alias is emitted. Scripts that read `cpp_std` must switch to `c_std`; nothing else in the object layout changed. The same block also carries `hardware_threads`, `physical_threads`, `hires_timer`, `affinity`, `compiler` and `cpu`. `compiler` is a `<name> <version>` string such as `Clang 23.1.3` or `GCC 16.2.0`: a CMake build injects `CMAKE_C_COMPILER_ID` plus version, a hand build derives the same shape from `__clang__` / `__GNUC__`.
 
-## Concurrency (-m all)
+## Format-serial mode (-m all)
 
 | Flag | Short | Default | Description |
 |---|---|---|---|
-| `--jobs <spec>` | `-j` | 1 per format | Workers per chain format, comma-separated and positionally matched to the 1st, 2nd, 3rd… format of the chain: `-j 4` gives the first format 4 threads and the rest 1; `-j 1,2,4` sets them in order; values `<1` become 1, values above the logical-core count are clamped to it, entries past the format count are ignored; no pinning (`--pin` pins; in `-m all` it hands worker t the core `(base+t) % logical_cores`, and the two compose). |
+| `--jobs <spec>` | `-j` | 1 per format | Workers per chain format, comma-separated and positionally matched to the 1st, 2nd, 3rd… format of the chain: `-j 4` gives the first format 4 threads and the rest 1; `-j 1,2,4` sets them in order; values `<1` become 1, values above the logical-core count are clamped to it, entries past the format count are ignored; those workers run in parallel only inside their own format's slot, and the next format starts once they all finish; no pinning (`--pin` pins; in `-m all` it hands worker slot t the core `(base+t) % logical_cores`, and the two compose). |
 | `--only <list>` | `--modes` | default chain = 13 of 17 (DPD32/64/128 and Dec128 omitted) | Comma-separated format subset, e.g. `--only fp32,fp64,dec64,dec128,dpd64`; unknown names exit `2`. |
 | `--refresh <ms>` | `-r` | single mode `0` (every step); `-m all` `1000` when unspecified | Monitor refresh interval in ms. `0` = refresh every step. Negative clamped to `0`. |
 
@@ -88,7 +88,7 @@ The `system` block of both the single-format and the `-m all` JSON used to repor
 | Flag | Short | Default | Values | Description |
 |---|---|---|---|---|
 | `--timeout <s>` | `-t` | `0` | non-negative integer seconds | Timeout stop. `0` = run until overflow/underflow/other reason. Negative clamped to `0`. |
-| `--loop <n>` | `-l` | `1` | `-1` = infinite; `1` = single pass (default); `>1` = repeat N times; max `1000000`; `0` treated as `1`; values `< -1` rejected | Loop count. Combined with `-t 0`, `-l -1` raises a level-1 confirmation warning in `-m all` (not a hard rejection). |
+| `--loop <n>` | `-l` | `1` | `-1` = infinite; `1` = single pass (default); `>1` = repeat N times; max `1000000`; `0` treated as `1`; values `< -1` rejected | Loop count. In `-m all`, `-l -1` is rejected (exit 2) because the mode has no monitor loop to interrupt; `-l N` repeats the whole chain N times in format order. |
 | `--steps <n>` | none | `0` | `0` or `1..1,000,000,000` non-negative integer | Fixed-step cap: stop after exactly N steps; JSON reports `reason=fixed`, human text and the `TOTAL` footer print `fixed-steps`; complementary to the wall-clock `-t`; `0` = disabled (default; natural termination unchanged); non-integers or trailing garbage exit 2. Applies to all 17 formats, DPD32/64/128 included. |
 | `--self-test` | none | off | no value | Before any stress run, executes pure-logic checks (CRC-32/IEEE known vectors, DPD `encode3/decode3` 0..999 round-trip, BID codec bit-width and sign/exponent metadata, hex parsing, control-character sanitization), prints `CHECKS=n FAILS=n`, then exits without stressing. |
 | `--pin <core>` | none | off | `0..logical-cores-1` | Bind a thread to one logical core. Single format: the calling thread. `-m all`: per worker — worker t of the chain uses `(core+t) % logical_cores`; an out-of-range core is still an error (exit 2). `SetThreadAffinityMask` on Windows, `pthread_setaffinity_np` on Linux; a failed bind degrades silently (the live block's core column gets a `*`) and the full mask is restored on exit. Default: unpinned. |

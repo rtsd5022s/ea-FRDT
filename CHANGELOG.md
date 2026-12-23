@@ -2,6 +2,30 @@
 
 ## Unreleased (main)
 
+### `-m all` walks one format at a time
+
+- **Changed the `-m all` scheduling model**: formats now run one after another in
+  chain order. For each format the chain starts its `-j` workers (1 by default),
+  draws the live block while it runs, joins all of them and aggregates the row —
+  and only then starts the next format. The default shape is one thread finishing
+  one format before the next gets its turn; the wall clock is the sum of the
+  per-format times (the default 13-format chain on the reference machine: ~126 ms
+  instead of ~76 ms). `-j` still sets workers per format, but those workers only
+  run in parallel inside their own format's slot. Behaviour change: earlier builds
+  spawned every format's workers at once.
+- **The live block names the format that owns the workers**: first line
+  `-- 格式 i/N: NAME · K worker（该格式跑完才轮到下一个）`, then one line per thread of
+  that format. When the next format has fewer workers, the leftover rows are
+  wiped. The announce note now reads "格式逐个串行：…".
+- **Fixed a full refresh interval of idle time at the end of every `-m all` run**:
+  the render loop used to sleep `-r` ms (1000 ms by default) between polls, so a
+  chain whose slowest format took 64 ms reported a 1.002 s wall clock under a TTY
+  (76 ms through a pipe). The loop now polls the worker counter in ≤1 ms slices
+  and still redraws on the `-r` cadence; a TTY run finishes with the work.
+- Contract checks grew to 103: M19/M20 verify the live block names the formats in
+  chain order (FP32 before FP16), M21 checks the serial announce note, and M22
+  guards the join latency (<900 ms with the default 1000 ms refresh).
+
 ### Scheduler control and a real sleep engine
 
 - **`--pin` now works in `-m all`.** The gate that rejected it is gone; worker t of

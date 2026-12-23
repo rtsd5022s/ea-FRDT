@@ -1,15 +1,15 @@
-# Concurrent mode (`-m all`, multithreaded)
+# Format-serial mode (`-m all`: one format at a time, threads within a format)
 
 > **Status (Oct 2026):** this repository is a pure C23 implementation — twelve C translation units, no C++ source, no C++ runtime. The previous C++23 tree is archived under `backup/` and is not built. Build, layout and library usage are described in the root `README.md`, `CHANGELOG.md` and `libeafrdt/README.md`.
 
-## What concurrent mode is
+## What format-serial mode is
 
-The unit of work is **one format + one thread**: every worker knows exactly one format, walks that one chain, and steps in a single thread — bit-identical to the same walk in single-format mode. The formats advance **in parallel**; they are never stitched into one chain walked sequentially by one thread. Wall clock is therefore set by the slowest chain, not by the sum of all formats.
+`-m all` walks the chain **one format at a time**: the current format's workers must all finish and be joined before the next format in the chain is started. Only one format is active at any moment; with one worker per format by default, the default shape is "**one thread runs the current format, and only when it ends does the next format get its turn**", and the wall clock is the sum of the per-format times.
 
-One worker per format is the default, so the default shape is "single format, single thread, 13 in parallel"; `-j` only raises a format's worker count so that format runs several independent chains at once (its steps are summed per format).
+Every worker knows exactly one format, walks that one chain, and steps in a single thread — bit-identical to the same walk in single-format mode. The extra workers requested with `-j` run **the same chain** and only live inside their own format's slot; workers of different formats never coexist.
 
 ```
-ea-FRDT 0 -m all                 # default 13-format chain, 13 single-threaded workers
+ea-FRDT 0 -m all                 # default 13-format chain, format by format, 1 worker each
 ea-FRDT 0 -m all --only f32,dec32 -j 1,3
 ea-FRDT 0 -m all -l 3 -q --json
 ```
@@ -33,7 +33,7 @@ Unknown tokens abort with exit code 2 and an empty stdout. Aliases (`fp8-e4m3`, 
 
 ## Threads per format: `-j/--jobs`
 
-`-j` gives the worker count **per format**, in chain order, capped at the logical core count:
+`-j` gives the worker count **per format**, in chain order, capped at the logical core count; those workers run in parallel only inside their own format's slot, and the next format starts once all of them have finished (`-j 3` does not let formats 1 and 2 run at the same time):
 
 | Spec | Chain `f32,dec32` |
 |---|---|
@@ -49,7 +49,7 @@ $ ea-FRDT 0 -m all --only dpd64 -j 1 --json   → "steps":44767,  "workers":[1]
 $ ea-FRDT 0 -m all --only dpd64 -j 2 --json   → "steps":89534,  "workers":[2]
 ```
 
-That makes `-j` a way to measure how the same algorithm scales across cores, not a way to make one walk finish faster.
+That makes `-j` a way to measure how the same algorithm scales across cores for one format; it does not make a single walk finish faster and does not let several formats run at once.
 
 ## Worker state
 
@@ -65,11 +65,11 @@ typedef struct {
 } worker_arg;
 ```
 
-`args[]` is a `calloc` block of `sum(jobs)` entries; each thread receives a pointer to its own entry. Nothing is shared between workers: no counter, no string buffer, no output handle. That is why there is no mutex, no atomic and no cache-line-aligned slot in this mode — the cheapest synchronisation is none.
+`args[]` is a `calloc` block of `sum(jobs)` entries; each thread receives a pointer to its own entry. Scheduling only ever starts the `per[i]` threads of the **current format** and joins them before moving on — workers of different formats or passes never coexist. Nothing is shared between workers: no counter, no string buffer, no output handle. That is why there is no mutex, no atomic and no cache-line-aligned slot in this mode — the cheapest synchronisation is none.
 
-The process-global progress mirror `g_result` is turned off for the whole run (`g_progress_mirror = false`): with N threads there is no single owner, so no worker renders or writes it. Progress rendering happens only in single-format live mode.
+The process-global progress mirror `g_result` is turned off for the whole run (`g_progress_mirror = false`): with N threads of one format there is no single owner, so no worker renders or writes it. Progress rendering happens only in single-format live mode.
 
-After `fw_thread_join` on every worker, the main thread aggregates per row:
+After `fw_thread_join` on a format's workers, the main thread aggregates that row (format by format):
 
 - `steps` = sum over that format's workers (u128 addition, no overflow risk);
 - `elapsed_ms` = maximum single-walk time among them;
@@ -77,7 +77,7 @@ After `fw_thread_join` on every worker, the main thread aggregates per row:
 
 ## Loops: `-l N`
 
-`-l N` repeats the **whole chain** N times, sequentially; each pass spawns the workers again and the row steps accumulate:
+`-l N` repeats the **whole chain** N times in format order; each pass spawns and joins the workers again per format and the row steps accumulate:
 
 ```
 $ ea-FRDT 0 -m all --only f32 -l 3 -q --json  → "steps":13443   (3 × 4481)
@@ -117,7 +117,7 @@ Anything else — another key, or no key — prints `已取消` / `cancelled` an
 
 ## Pinning
 
-`--pin <base>` is **per thread** here: worker t of the chain binds to logical core `(base + t) % logical_cores`, each worker calling `fw_set_thread_affinity` itself and `fw_restore_thread_scheduling` putting the full mask back on exit. An out-of-range `<base>` is an error (exit 2). Windows uses `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`; a failed bind is not an error — the live block marks that row's core with `*`. Off by default: a chain usually has more workers than cores, and blanket pinning makes results machine-dependent. Turn it on when you run one worker per core and want migration noise out of the timings.
+`--pin <base>` is **per thread** here: worker slot t of the chain (numbered across formats in chain order) binds to logical core `(base + t) % logical_cores`, each worker calling `fw_set_thread_affinity` itself and `fw_restore_thread_scheduling` putting the full mask back on exit. An out-of-range `<base>` is an error (exit 2). Windows uses `SetThreadAffinityMask`, Linux `pthread_setaffinity_np`; a failed bind is not an error — the live block marks that row's core with `*`. Off by default: with one worker per format the whole chain has a single active thread, so pinning buys nothing; turn it on when one format runs several workers, one per core, and you want migration noise out of the timings.
 
 `--boost` and `--preset iron` stay rejected: N workers all raised to `THREAD_PRIORITY_TIME_CRITICAL` would starve the UI threads of the whole machine, and that is not a risk a bulk flag should take on the user's behalf.
 
@@ -130,33 +130,35 @@ All rejections happen before any thread starts, print to stderr and exit 2 with 
 Human table (default), one row per format, closed by a `total` row and a wall-clock footnote:
 
 ```
-== -m all concurrent walk ==
+== -m all serial walk ==
 format     engine                steps  elapsed_ms    steps/s  reason         final_value
 FP32       FK_BIN                  630    1000.926        629  timeout        261.880500e3
 Dec32[BID] FK_DEC                  637    1000.922        636  timeout        300.823100e+3
-total      -                     1,267    1005.865      1.3 K  -              -
-wall 1.006 s · 1,267 steps · 1.00 workers/format · 1 pass(es)
+total      -                     1,267    2004.902        632  -              -
+wall 2.005 s · 1,267 steps · 1.00 workers/format · formats serial · 1 pass(es)
 ```
 
-Step counts are grouped in threes; `elapsed_ms` is the longest chain of that format, `steps/s` is recomputed from that format's steps over its own elapsed time; the totals row sums the formats and reports process wall clock, and the footnote adds the workers/format ratio and pass count. `-q` prints no table at all (`--json` likewise emits no table).
+Step counts are grouped in threes; `elapsed_ms` is the longest chain of that format, `steps/s` is recomputed from that format's steps over its own elapsed time; the totals row sums the formats and reports process wall clock (under format-serial scheduling ≈ the sum of the per-format `elapsed_ms` plus spawn/join overhead), and the footnote adds the workers/format ratio, `formats serial` and pass count. `-q` prints no table at all (`--json` likewise emits no table).
 
-The banner and the `== -m all concurrent walk ==` header are printed **before** any thread starts, followed by a "started N workers; the live block refreshes every X ms, one line per thread" note (plus a core-mapping note when `--pin` is in play).
+The banner and the `== -m all serial walk ==` header are printed **before** any thread starts, followed by a "formats run one at a time: each format gets its own workers (-j, default 1; N slots in total) and the next format starts only after the current one ends; the live block refreshes every X ms, one line per thread" note (plus a core-mapping note when `--pin` is in play).
 
-When `stdout` is a terminal, a live block takes over immediately: **one line per thread** (not per format), redrawn in place with an ANSI cursor-up plus `\r\033[K`, at the `-r/--refresh` cadence (1000 ms by default):
+When `stdout` is a terminal, each format draws its live block as soon as it starts: the first line `-- format i/N: NAME · K worker (the next format starts only after this one ends)` names the current format, followed by **one line per thread of that format**, redrawn in place with an ANSI cursor-up plus `\r\033[K`, at the `-r/--refresh` cadence (1000 ms by default):
 
 ```
+-- format 2/3: FP16 · 2 worker (the next format starts only after this one ends)
 [              15] FP16        w1/2 c02 = 1.335938e0                 288.378 ms          52 steps/s
 [              15] FP16        w2/2 c03 = 1.335938e0                 286.914 ms          52 steps/s
-[           2,047] Dec32[BID]  w1/1 c04 = 300.823100e+3              1.002 s             636 steps/s
 ```
+
+The main thread polls the worker counter in ≤1 ms slices and redraws a frame whenever `-r` ms have elapsed: as soon as the current format finishes it joins the workers and starts the next format, instead of sitting out the 1000 ms refresh interval (which would turn a 60 ms chain into a 1 s wall clock). The next format's first frame overwrites the previous frame in place; when the previous frame had more rows, the extra rows are wiped.
 
 The fields are: that thread's step count (thousands grouping), the format name, `wK/N` (worker K of N for this format), the logical core it actually ran on, the current value after `=` (bit pattern appended under `--showbits`), that thread's elapsed time and its step rate; with `-t/--timeout` a `elapsed / cap  percent` tail is added. The step total is not known in advance, so there is no `done/total` counter and no percent progress like the single-format line has.
 
-The core column reports what the worker actually observed (`GetCurrentProcessorNumber` / `sched_getcpu`), not an echo of the `--pin` argument: with `--pin <base>` it shows the target `base+t` (t = thread index, wrapped by the logical core count) and appends `*` when the observed core disagrees — a fresh thread not migrated yet, or a bind the OS refused. Without `--pin` it shows the observed core alone.
+The core column reports what the worker actually observed (`GetCurrentProcessorNumber` / `sched_getcpu`), not an echo of the `--pin` argument: with `--pin <base>` it shows the target `base+t` (t = the worker's global slot index, wrapped by the logical core count) and appends `*` when the observed core disagrees — a fresh thread not migrated yet, or a bind the OS refused. Without `--pin` it shows the observed core alone.
 
-The block is height-capped to the terminal (`fw_screen_rows()`, 6 rows reserved): when the thread count exceeds the room, only the first `rows-7` rows are drawn and the last line becomes `… N more threads not shown (terminal M rows; the final table aggregates per format)`. The block therefore never wraps or scrolls, so the cursor-up count stays exact.
+The block is height-capped to the terminal (`fw_screen_rows()`, 7 rows reserved: banner, section, note, format header and spares): when the current format's thread count exceeds the budget, only the first `rows-8` rows are drawn and the last line becomes `… N more threads not shown (terminal M rows; the final table aggregates per format)`. The block therefore never wraps or scrolls, so the cursor-up count stays exact.
 
-When every walk finishes the block is erased and the table is written where it stood (header + rows + totals + footnote). With `stdout` redirected (pipe, file, CI log) the block stays off and the earlier shape applies — header first, rows at the end — announced by a `stdout is not a terminal, live block off` note, and the output carries no cursor control sequences. `-q` drops both the block and the table, as does `--json`.
+When every format has finished the block is erased and the table is written where it stood (header + rows + totals + footnote). With `stdout` redirected (pipe, file, CI log) the block stays off and the earlier shape applies — header first, rows at the end — announced by a `stdout is not a terminal, live block off` note, and the output carries no cursor control sequences. `-q` drops both the block and the table, as does `--json`.
 
 The switch can be overridden: `EAFRDT_LIVE=1` draws the block even into a pipe (so tests can inspect it), `EAFRDT_LIVE=0` keeps it off even on a terminal (clean logs and screen recordings). Neither has any effect under `--json` or `-q`.
 
@@ -175,9 +177,9 @@ The switch can be overridden: `EAFRDT_LIVE=1` draws the block even into a pipe (
 
 ## Reading the numbers
 
-- **wall** is set by the slowest row, so adding formats can be nearly free while adding workers to the slowest format is what actually helps.
-- **`elapsed_ms` per row** is one walk, not the wall — comparing it with `wall` shows how much overlap there was.
-- Hyperthreads share execution units: `-j 2` on a 4C/8T machine gives roughly 1.5–2× the steps of `-j 1`, not 2× guaranteed.
+- **wall** is the sum of the format-serial times (≈ the per-row `elapsed_ms` plus spawn/join overhead): to shorten it, drop formats from the chain or give the slowest format more `-j` workers for intra-format parallelism.
+- **`elapsed_ms` per row** is that format's own wall clock (the longest chain when several workers run it in parallel); comparing it with `wall` shows each format's share of the time.
+- Hyperthreads share execution units: `-j 2` on a 4C/8T machine gives roughly 1.5–2× the steps of `-j 1` for the same format, not 2× guaranteed.
 - The tool does not report GFLOPS and does not measure the FPU: every format except the initial conversion is integer arithmetic.
 - Background load, thermal throttling, and the OS scheduler all move these numbers; the structural facts (which format is slowest) do not.
 

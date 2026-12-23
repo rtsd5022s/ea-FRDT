@@ -90,16 +90,16 @@ FP4 → FP6 → FP8E4M3 → FP8E5M2 → FP16 → BF16 → TF32 → FP32 → Dec3
 ### Q: Malicious hex / ANSI escapes?
 **A: Malformed `0x` is rejected; echoed user input passes through `sanitize()` (ESC/C0/DEL stripped) against terminal injection.**
 
-## 6. Concurrent mode
+## 6. Format-serial mode
 
 ### Q: What does `-m all` do?
-**A: One worker per selected core independently walks the default 13-chain (or an `--only` subset); value-copied, no shared mutable state, no locks.**
+**A: It walks the chain one format at a time: the current format gets `-j` workers (1 by default, single-threaded) and the next format starts only after every worker of the current one has been joined; the default shape is one thread finishing one format before the next gets its turn. Workers are value-copied, no shared mutable state, no locks.**
 
-### Q: `-j` syntax and indexing?
-**A: Zero-based: `-j 0` is the first core; range `-j 0-3`; list `-j 0,2`; mixed `-j 0,2-4`. After parsing, `v<0 || v>=hw` entries are dropped, the rest sorted/deduped; empty (default) selects all logical cores; an empty resolved list exits `2`.**
+### Q: `-j` syntax?
+**A: Worker counts per format, in chain order: `-j 3` = 3 for the first format and 1 for the rest; `-j 1,3` in order; non-positive values fall back to 1, values above the logical core count are capped, extra entries are ignored; omitted = 1 per format. Core pinning is `--pin`, not `-j`.**
 
-### Q: Upper bound?
-**A: Valid ids are `0..hw-1`; out-of-range ids are dropped rather than erroring individually.**
+### Q: How do several workers of one format run?
+**A: They walk the same deterministic chain (equal steps, summed in the row) and run in parallel only inside that format's own slot; the next format begins after all of them finish, so at most `min(-j value, logical cores)` threads exist at once.**
 
 ### Q: Cache-line isolation?
 **A: No. There is no `WorkerSlot` and no `alignas` in the C build: each worker keeps its state on its own stack and only it writes there; results are merged into `agg[]` per format and read once by the main thread after join, so no cache line is contended.**

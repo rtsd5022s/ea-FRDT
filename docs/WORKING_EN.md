@@ -94,9 +94,9 @@ There is **no startup self-check** any more. The declet round-trip over all 1000
 
 `fw_u128` (2 words) and `fw_u256` (4 words) live in `src/fw_num.c`: 64×64→128 via 32-bit quarters, 128×128→256 and 4×4 schoolbook via `u256_add_at` carry propagation, division by 10 and by small constants, decimal conversion. No `__int128`, no heap, no third-party bignum. See `UINT256_EN.md` for the algorithms and the carry bug that was found and fixed.
 
-## 7. Concurrent Mode
+## 7. Format-Serial Concurrent Mode
 
-`-m all` builds a chain (default 13 of 17 formats; `--only` overrides) and starts `-j/--jobs` workers per chain format (1 by default, capped at logical cores); every worker is single-threaded and owns exactly one format, and the formats run in parallel:
+`-m all` builds a chain (default 13 of 17 formats; `--only` overrides) and walks it **one format at a time**: each format gets `-j/--jobs` workers (1 by default, capped at logical cores), and the next format starts only after every worker of the current format has been joined. Every worker is single-threaded and owns exactly the one format it is running:
 
 ```c
 typedef struct {
@@ -111,10 +111,11 @@ typedef struct {
 ```
 
 - Each worker gets a **by-value copy** of the start value and factor, writes only its own `res`, and never touches another worker's memory — no lock, no atomic, no cache-line padding, because nothing is shared.
-- The main thread joins everybody and aggregates per row: steps are summed, elapsed takes the maximum single walk, and reason/value come from the worker that ran the most steps.
-- `-l N` repeats the whole chain N times and accumulates; `-l -1` is rejected in this mode because there is no monitor loop to interrupt.
-- `--boost`, `--preset iron` and `--dump-events` are single-format only; `--pin` works in both (in ALL mode worker t gets `(base + t) % logical_cores`); `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
-- The process-global progress mirror (`g_result`) is switched off for the run: with N threads there is no single owner, so no thread renders or writes it.
+- The main thread joins the current format's workers, aggregates that row (steps summed, elapsed takes the maximum single walk, reason/value from the worker that ran the most steps), and only then starts the next format.
+- The live block shows one line per thread of the current format only; the main thread polls the worker counter in ≤1 ms slices, redraws a frame every `-r` ms, and joins the instant the format ends so the next format can start.
+- `-l N` repeats the whole chain N times in format order and accumulates; `-l -1` is rejected in this mode because there is no monitor loop to interrupt.
+- `--boost`, `--preset iron` and `--dump-events` are single-format only; `--pin` works in both (in ALL mode worker slot t gets `(base + t) % logical_cores`); `--dump` in ALL mode writes just the 256-byte header, since records of different widths cannot interleave in one stream.
+- The process-global progress mirror (`g_result`) is switched off for the run: with N threads of one format there is no single owner, so no thread renders or writes it.
 
 ## 8. Input Validation and Safety
 

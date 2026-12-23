@@ -110,10 +110,10 @@ Per step, in addition to the arithmetic: one NaN test, one inf test, one zero te
 
 ## 6. Concurrency
 
-- The unit of work in `-m all` is one format plus one thread: each chain format gets `-j` single-threaded workers (1 by default, capped at logical cores) and the formats advance in parallel; `-j 1,3` gives the first format 1 worker and the second 3.
+- `-m all` walks the chain **format by format**: each chain format gets `-j` single-threaded workers (1 by default, capped at logical cores), and the next format starts only after every worker of the current format has been joined; `-j 1,3` gives the first format 1 worker and the second 3. With the default of one thread across 13 formats the wall clock is roughly the sum of the per-format times.
 - Each worker owns its own `worker_arg` (start value, factor, step mode, result block), copied by value at start. There is no shared mutable state, no lock, no cache-line slot struct — nothing to pad, because nothing is shared.
 - Thread creation costs ~0.17 ms per worker, measurable when a format's whole walk is 16 steps: 25,000 loop passes of fp4 spend 4.6 s, almost all of it thread setup. That is a property of the harness, not the format; do not use `-l` on microsecond formats.
-- ALL mode rejects `--pin`, `--boost`, `--preset iron` and `--dump-events` (single-format only), and rejects `-l -1` (no monitor loop to interrupt). `-l N` repeats the chain N times and the per-format rows sum the steps of all passes.
+- ALL mode rejects `--boost`, `--preset iron` and `--dump-events` (single-format only), accepts `--pin` (worker slot t gets `(base+t) % logical cores`), and rejects `-l -1` (no monitor loop to interrupt). `-l N` repeats the chain N times in format order and the per-format rows sum the steps of all passes.
 
 ## 7. What the numbers do **not** say
 

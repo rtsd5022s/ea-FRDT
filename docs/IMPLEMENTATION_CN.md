@@ -7,7 +7,7 @@
 
 ea-FRDT（Extreme Architecture - Floating-point Rigorous Devil Test）是一个 C23 命令行浮点压测工具。它从一个浮点值出发反复步进（乘系数、乘相对 ULP、加绝对 ULP、减绝对 ULP），每步打印结果（`-q` 下静默），直到格式溢出到无穷、下溢到零、撞到 `2^120` 安全计数器、超时，或无进展而停止。工具不报告 GFLOPS，只回答一个问题：**这个格式在第几步、以什么位型、经过多少次运算后崩掉**。
 
-当前支持 17 种浮点格式，覆盖整数位级仿真（fp4…tf32）、纯软件二进制扩展精度（x87、fp128）、IEEE 754-2008 十进制 BID 与十进制 DPD 四条路线；没有原生浮点档，步进全部是整数运算，`double` 只用于起点解析与结果渲染。并发模式（`-m all`）为链上每个格式起 `-j` 个 worker（默认每格式 1 个），各跑完整格式链；默认不绑核、不提优先级，`--pin <base>` 可让 worker t 独占逻辑核 `(base+t) % 逻辑核数`。
+当前支持 17 种浮点格式，覆盖整数位级仿真（fp4…tf32）、纯软件二进制扩展精度（x87、fp128）、IEEE 754-2008 十进制 BID 与十进制 DPD 四条路线；没有原生浮点档，步进全部是整数运算，`double` 只用于起点解析与结果渲染。并发模式（`-m all`）按链顺序逐个格式推进，每种格式起 `-j` 个 worker（默认 1 个）跑完整格式链，当前格式全部结束才轮到下一个；默认不绑核、不提优先级，`--pin <base>` 可让 worker 槽位 t 独占逻辑核 `(base+t) % 逻辑核数`。
 
 ## 17 种格式清单
 
@@ -62,7 +62,7 @@ src/
   fw_cui.c          终端表现层
   fw_plat.c         Win32 / POSIX 平台层 + worker 线程
   main.c            main、参数解析（含 --pairwise/--probe）、单格式分发、
-                    256 字节 schema v2 头、ALL 模式 worker 池、JSON、自检
+                    256 字节 schema v2 头、ALL 模式逐格式 worker 调度、JSON、自检
 ```
 
 ## 核心数据结构
@@ -77,7 +77,7 @@ src/
 
 **FK_BIN / FK_X87 / FK_Q128**：注册表行提供 `E`/`M`/`bias`；`bin_from_double`/`bin_mul`/`bin_ulp` 在符号/指数/尾数整数上工作，显式处理溢出/下溢/规范化/次正规。`q128_mul` 用 `fw_u256_mul` 得到精确 224 位积后单次舍入（guard + sticky、半值取偶）；`x87_mul` 与 `q128_mul` 都不使用 `long double`。
 
-**ALL 模式 worker 状态**：每个 worker 一份参数块与一份结果块，启动时按值拷贝；worker 只写自己的块，主线程 join 后统一读取，因此无锁、无共享可变计数器。
+**ALL 模式 worker 状态**：每个 worker 一份参数块与一份结果块，启动时按值拷贝；worker 只写自己的块，主线程对当前格式 join 后统一读取（随后才启动下一个格式），因此无锁、无共享可变计数器。
 
 ## 步进模式
 
@@ -100,17 +100,17 @@ src/
 
 第一个位置参数是 `delay_ms`（调速），不是起点。
 
-## 并发模型
+## 逐格式并发模型
 
 `-m all` 下：
 
 1. 解析 `--only`；否则构建默认 13 格式链（跳过 DPD32/64/128 与 Dec128）。
 2. 汇总警告；链含 DPD 或 Dec128 时打印二级红色 `[!!!]` 确认，最多等 10 秒按 `y`；其他键/超时返回 `cancelled`。该统一确认在 `-m all` 中执行。
 3. 打印 CPU 型号（CPUID leaf `0x80000002–4`）、逻辑核心数；物理核心 Windows 用 `GetLogicalProcessorInformation`，Linux 返回 `0`（跳过显示）。
-4. 按 `-j` 起 worker（`1`、`1,3,5`、`1-4`、`1,3-5`）；省略 = 全部逻辑核；越界编号丢弃。
-5. `--pin <base>` 时由 worker 自己绑核：链上第 t 个 worker 取 `(base+t) % 逻辑核数`（Windows `SetThreadAffinityMask`，Linux `pthread_setaffinity_np`，失败降级为不绑）；不带 `--pin` 则不绑。`--boost`/`--preset iron` 在本模式仍拒绝。值拷贝格式链与参数。
-6. 段头、列头与「已启动 N 个 worker」提示在起线程**之前**打印；监视器每 `-r` ms 刷新（`-m all` 默认 `1000`），每线程一行 `[步数] 格式 wK/N cXX = 值 耗时 steps/s`，按终端高度裁剪，`stdout` 不是终端时整块关闭。
-7. 结束后擦除实时块，原位补打汇总表：每格式一行（步数、耗时、步率、退出原因、终值）+ `total` 合计行 + 墙钟脚注。
+4. 按 `-j` 为每个格式设 worker 数（`3`、`1,3`；省略 = 每格式 1；非正值归 1，超过逻辑核数截断，多余项忽略）；`--pin <base>` 时由 worker 自己绑核：链上第 t 个 worker 槽位取 `(base+t) % 逻辑核数`（Windows `SetThreadAffinityMask`，Linux `pthread_setaffinity_np`，失败降级为不绑）；不带 `--pin` 则不绑。`--boost`/`--preset iron` 在本模式仍拒绝。
+5. 调度按格式**逐个串行**：遍历链上每个格式——为该格式起 `per[i]` 个 worker → 若实时块开启则按 ≤1 ms 切片轮询、每 `-r` ms 重绘一帧 → 全部 `fw_thread_join` → 汇总该格式行 → 才进入下一个格式。任意时刻只有一个格式的 worker 存活。
+6. 段头、列头与「格式逐个串行」提示在起线程**之前**打印；实时块首行 `-- 格式 i/N: NAME · K worker（该格式跑完才轮到下一个）`，随后每线程一行 `[步数] 格式 wK/N cXX = 值 耗时 steps/s`，按终端高度裁剪（预留 7 行），`stdout` 不是终端时整块关闭。
+7. 全部格式结束后擦除实时块，原位补打汇总表：每格式一行（步数、耗时、步率、退出原因、终值）+ `total` 合计行 + 墙钟脚注。
 8. 时间显示逐层 Y/M/D/H/M/S/ms，时长增长时各层都渲染。10. loop 显示：`-l 1` 省略 `loop=`；`-l N` 显示 `loop=当前/总数`；`-l -1` 显示 `loop=当前`。
 
 ## BID 路线
@@ -145,7 +145,7 @@ DPD（Densely Packed Decimal）把 3 个十进制数字编成 10 位二进制，
 
 - 工程计数法（默认）6 位尾数；`-f sci`、`-f full`；`-d`/`--digits` 控制小数位（`-1` 完整，范围 `0..100`）。
 - `--bits hex|bin|off`（`--showbits`）在括号内附位型；`bin` 按 sign/exponent/coefficient 分组。
-- `--json` 输出一个机器可读对象（隐式静默）；`--dump <file>` 仅对单格式模式生效：写 256 字节 schema v2 固定头 + 逐步记录，头自身带 CRC-32、载荷带 CRC-32，并显式记录载荷字节数与记录几何，用 `python dump_inspect.py <file>` 做头/载荷双 CRC 与长度对账。`-m all` 为并发多格式、记录宽度不一，不序列化记录，只写出 flags bit2=empty 的空头部。
+- `--json` 输出一个机器可读对象（隐式静默）；`--dump <file>` 仅对单格式模式生效：写 256 字节 schema v2 固定头 + 逐步记录，头自身带 CRC-32、载荷带 CRC-32，并显式记录载荷字节数与记录几何，用 `python dump_inspect.py <file>` 做头/载荷双 CRC 与长度对账。`-m all` 为逐格式遍历、各格式记录宽度不一，不序列化记录，只写出 flags bit2=empty 的空头部。
 - `--lang zh|en` 双语界面（默认 `zh`）。
 - 单格式运行退出前打一行 `总计 <N> 步 · <退出原因> · 墙钟 <t>` 尾行（`print_run_summary`，模板驱动与 DPD 手写循环共用）：`-q` 只留这行、`--dump`/`--dump-events` 隐式静默但保留、`--json` 不打印；`-m all` 不打印，仍以汇总表收尾。
 
@@ -211,6 +211,6 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
 - `fw_u256` 只实现引擎用得上的操作（乘法、移位、add_at、div10、比较、十进制转换），没有通用 256 位除法。
 - DPD declet 串联采用定长对称 pack/unpack 子单元 + 真实 pack→unpack 自检。
 - 全树不用 `__int128`：步数计数器、x87/fp128 的 112×112 尾数积、dec128 的系数打包都走 `src/fw_num.c` 的自研 u128/u256。x87 存储为单个 64 位尾数字加小整数指数，不使用 `long double`。
-- `eafrdt_walk` 内部串行化并发调用，同一进程内两次 walk 不会并行；CLI 的 ALL 模式用自己的 worker 池，不走该 ABI。
+- `eafrdt_walk` 内部串行化并发调用，同一进程内两次 walk 不会并行；CLI 的 ALL 模式用自己的逐格式 worker 调度，不走该 ABI。
 - 不支持 MSVC、无 GPU offload、无 WebAssembly 目标。
 - Linux 物理核心数返回 `0`（跳过显示）；Windows 用 `GetLogicalProcessorInformation`。

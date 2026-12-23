@@ -10,7 +10,7 @@
 >
 > **Windows:** MSYS2 **clang64** (Clang, lld) and **ucrt64** (GCC) are both CI-gated builds; clang64 yields the smaller static binary.
 
-**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations in pure integer arithmetic, and a multi-threaded stress mode that runs `-j` workers per chain format and burns through the full format chain.
+**ea-FRDT** (Floating-point Rigorous Devil Test) is a C23 command-line tool that walks a floating-point number upward (or downward) step by step until it hits overflow, underflow, or a safety limit. It supports 17 float formats spanning binary and decimal, hand-rolled bit-level simulations in pure integer arithmetic, and a format-serial multi-threaded stress mode that walks the format chain one format at a time, running `-j` workers per chain format.
 
 This is not a benchmark that reports GFLOPS. It is a walking tool: it starts from a value, applies a fixed step (multiply by a factor, multiply by `1 + 1 ULP`, add `1 ULP`, or subtract `1 ULP`), and prints the result at every step (or stays silent in quiet mode) until the format can no longer represent the number. The point is to see exactly at which step, with which hex pattern, and after how many operations a given format breaks.
 
@@ -27,7 +27,7 @@ This is not a benchmark that reports GFLOPS. It is a walking tool: it starts fro
 - [fw_u256 internals](docs/UINT256_EN.md) — hand-rolled big-integer design, schoolbook multiply, div10 short division
 - [Working principles](docs/WORKING_EN.md) — how the runner and state machine work
 - [Single-thread mode](docs/MODE_SINGLE_EN.md) — per-format walk, step modes, start values
-- [Concurrent mode](docs/MODE_ALL_EN.md) — worker pool, per-format workers, summary table
+- [Format-serial mode](docs/MODE_ALL_EN.md) — one format at a time, workers per format, core pinning, summary table
 - [Risks](docs/RISKS_EN.md) — thermal, power, system-stability disclaimers
 - [Testing dishonesty](docs/TESTING_DISHONESTY_EN.md) — why industry benchmarks hide edge cases
 - [ISA boundaries](docs/ISA_BOUNDARIES_EN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm float support
@@ -45,7 +45,7 @@ This is not a benchmark that reports GFLOPS. It is a walking tool: it starts fro
 - [fw_u256 技术原理](docs/UINT256_CN.md) — 自研大整数设计、schoolbook 乘法、div10 短除法
 - [工作原理](docs/WORKING_CN.md) — runner 和状态机如何工作
 - [单线程模式](docs/MODE_SINGLE_CN.md) — 逐格式走路、步进模式、起点
-- [并发模式](docs/MODE_ALL_CN.md) — worker 池、绑核、汇总表
+- [逐格式模式](docs/MODE_ALL_CN.md) — 格式逐个串行、同格式多 worker、绑核、汇总表
 - [使用风险](docs/RISKS_CN.md) — 散热、功耗、系统稳定性警告
 - [测试行业遮羞布](docs/TESTING_DISHONESTY_CN.md) — 为什么行业基准测试隐藏边界情况
 - [指令集架构边界](docs/ISA_BOUNDARIES_CN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm 浮点支持
@@ -169,7 +169,7 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 # serialize every step's raw bytes (single format); 256-byte schema v2 header + payload
 ./ea-FRDT 0 -m f64 --dump walk.bin
 
-# default 13-format chain concurrently; -j gives workers per chain format
+# default 13-format chain, one format at a time; -j gives workers per chain format
 ./ea-FRDT 0 -m all -j 3
 
 # only fp32 and fp64 in all-mode, refresh monitor every 500 ms
@@ -236,8 +236,8 @@ No `-Werror`; compiler warnings do not fail the job. **macOS, BSD, ARM Linux, an
 
 | Flag | Meaning |
 |---|---|
-| `-m all` | Concurrent mode: each worker runs the full format chain independently. On a terminal it shows a live block (one line per format: steps, current value, elapsed, steps/s) and replaces it with the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
-| `-j <spec>` | Workers per chain format, positionally (`-j 4` = 4 for the first format, 1 for the rest). Does not pin by itself; combine with `--pin`. |
+| `-m all` | Format-serial mode: the chain advances one format at a time, and the next format starts only after every worker of the current one has finished. On a terminal the live block names the current format and shows one line per thread (steps, current value, elapsed, steps/s), and replaces it with the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
+| `-j <spec>` | Workers per chain format, positionally (`-j 4` = 4 for the first format, 1 for the rest), running in parallel only inside their format's slot. Does not pin by itself; combine with `--pin`. |
 | `--only <formats>` | Comma-separated subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Timeout in seconds. `0` = run to overflow/underflow. |
 | `-l <n>` / `--loop <n>` | Loop count. `-1` = infinite. |

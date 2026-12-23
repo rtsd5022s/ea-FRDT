@@ -25,7 +25,7 @@
 - [fw_u256 技术原理](UINT256_CN.md) — 自研大整数设计、schoolbook 乘法、div10 短除法
 - [工作原理](WORKING_CN.md) — runner 和状态机如何工作
 - [单线程模式](MODE_SINGLE_CN.md) — 逐格式走路、步进模式、起点
-- [并发模式](MODE_ALL_CN.md) — worker 池、绑核、汇总表
+- [逐格式模式](MODE_ALL_CN.md) — 格式逐个串行、同格式多 worker、绑核、汇总表
 - [使用风险](RISKS_CN.md) — 散热、功耗、系统稳定性警告
 - [测试行业遮羞布](TESTING_DISHONESTY_CN.md) — 为什么行业基准测试隐藏边界情况
 - [指令集架构边界](ISA_BOUNDARIES_CN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm 浮点支持
@@ -36,7 +36,7 @@
 
 ### English
 
-- [README](README_EN.md) · [Parameters](PARAMETERS_EN.md) · [Implementation](IMPLEMENTATION_EN.md) · [UInt256](UINT256_EN.md) · [Working](WORKING_EN.md) · [Single mode](MODE_SINGLE_EN.md) · [Concurrent mode](MODE_ALL_EN.md) · [Risks](RISKS_EN.md) · [Testing dishonesty](TESTING_DISHONESTY_EN.md) · [ISA boundaries](ISA_BOUNDARIES_EN.md) · [Origin](ORIGIN_EN.md) · [FAQ](FAQ_EN.md) · [Baseline](BASELINE_EN.md) · [Complexity](COMPLEXITY_EN.md)
+- [README](README_EN.md) · [Parameters](PARAMETERS_EN.md) · [Implementation](IMPLEMENTATION_EN.md) · [UInt256](UINT256_EN.md) · [Working](WORKING_EN.md) · [Single mode](MODE_SINGLE_EN.md) · [Format-serial mode](MODE_ALL_EN.md) · [Risks](RISKS_EN.md) · [Testing dishonesty](TESTING_DISHONESTY_EN.md) · [ISA boundaries](ISA_BOUNDARIES_EN.md) · [Origin](ORIGIN_EN.md) · [FAQ](FAQ_EN.md) · [Baseline](BASELINE_EN.md) · [Complexity](COMPLEXITY_EN.md)
 
 ## 为什么要做这个东西
 
@@ -168,7 +168,7 @@ clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-lib
 
 | 参数 | 含义 |
 |---|---|
-| `-m all` | 并发模式：每个 worker 独立跑完整链。stdout 是终端时逐格式打实时块（步数、当前值、耗时、步率），全部结束后擦除并在原位置补表格；stdout 被重定向时实时块关闭，改为表头先打、结束后补行。 |
+| `-m all` | 逐格式模式：按链顺序逐个格式推进，当前格式的 worker 全部结束才轮到下一个。stdout 是终端时实时块首行标明当前格式、随后每线程一行（步数、当前值、耗时、步率），全部结束后擦除并在原位置补表格；stdout 被重定向时实时块关闭，改为表头先打、结束后补行。 |
 | `-j <spec>` / `--jobs <spec>` | 每个链格式的 worker 数，按位置对应：`-j 4` = 第 1 种格式 4 线程、其余 1；`-j 1,2,4` 依次指定；自身不绑核（绑核用 `--pin`；`-m all` 下它给各 worker 分核）。 |
 | `--only <formats>` / `--modes <formats>` | `-m all` 的格式子集。 |
 | `-t <s>` / `--timeout <s>` | 超时秒数；`0` = 直到终止（默认）。 |
@@ -270,10 +270,10 @@ Clang 23.1.3 · Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
 
 实时行的方括号只在 `--steps` 给出固定预算时显示 `已走/总量`，否则只显示步数；`--showbits hex|bin` 才追加位串。结束卡片的 `throughput` 行仅在 `--sample-window` 时出现，`dump` 行仅在 `--dump` 时出现。
 
-`-q`/`--json`/`--dump`/`--dump-events` 回到旧的极简形态：只留 `总计` 尾行（`--json` 连尾行都不打印）。并发模式表头为 `format / engine / steps / elapsed_ms / steps/s / reason / final_value`，带 `total` 合计行与墙钟+总吞吐脚注。
+`-q`/`--json`/`--dump`/`--dump-events` 回到旧的极简形态：只留 `总计` 尾行（`--json` 连尾行都不打印）。逐格式模式表头为 `format / engine / steps / elapsed_ms / steps/s / reason / final_value`，带 `total` 合计行与墙钟+总吞吐脚注。
 
 单格式无论是否 `-q`，都在退出前打出这一行 `总计` 尾行（`--json` 不打印，机器输出独占 stdout；`--dump`/`--dump-events` 隐式静默但保留尾行）；`-m all` 不打印该尾行，仍以汇总表收尾。
 
-## 并发模式的风险
+## 逐格式模式的风险
 
 绑核 worker 可能挤占系统调度（小机器少绑核）；持续 100% 负载会触发热降频；纳入的 DPD worker 满载更久；`-l -1` 务必配 `-t`；本工具面向测试机，不建议在生产主机运行。

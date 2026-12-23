@@ -25,7 +25,7 @@ This is not a benchmark that reports GFLOPS. It starts from a value and applies 
 - [fw_u256 internals](UINT256_EN.md) — hand-rolled big-integer design, schoolbook multiply, div10 short division
 - [Working principles](WORKING_EN.md) — runner and state machine
 - [Single-thread mode](MODE_SINGLE_EN.md) — per-format walk, step modes, start values
-- [Concurrent mode](MODE_ALL_EN.md) — worker pool, core pinning, summary table
+- [Format-serial mode](MODE_ALL_EN.md) — one format at a time, workers per format, core pinning, summary table
 - [Risks](RISKS_EN.md) — thermal, power, system-stability disclaimers
 - [Testing dishonesty](TESTING_DISHONESTY_EN.md) — why industry benchmarks hide edge cases
 - [ISA boundaries](ISA_BOUNDARIES_EN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm float support
@@ -42,7 +42,7 @@ This is not a benchmark that reports GFLOPS. It starts from a value and applies 
 - [fw_u256 技术原理](UINT256_CN.md) — 自研大整数设计、schoolbook 乘法、div10 短除法
 - [工作原理](WORKING_CN.md) — runner 和状态机如何工作
 - [单线程模式](MODE_SINGLE_CN.md) — 逐格式走路、步进模式、起点
-- [并发模式](MODE_ALL_CN.md) — worker 池、绑核、汇总表
+- [逐格式模式](MODE_ALL_CN.md) — 格式逐个串行、同格式多 worker、绑核、汇总表
 - [使用风险](RISKS_CN.md) — 散热、功耗、系统稳定性警告
 - [测试行业遮羞布](TESTING_DISHONESTY_CN.md) — 为什么行业基准测试隐藏边界情况
 - [指令集架构边界](ISA_BOUNDARIES_CN.md) — x86/ARM/RISC-V/MIPS/PowerPC/SPARC/GPU/Wasm 浮点支持
@@ -181,7 +181,7 @@ The default `-m all` chain has 13 of 17 formats: DPD32/64/128 and Dec128 are exc
 
 | Flag | Meaning |
 |---|---|
-| `-m all` | Concurrent mode; each worker runs the full chain independently. On a terminal a live block (per format: steps, current value, elapsed, steps/s) is redrawn in place and replaced by the table when every walk ends; with stdout redirected the block is off and rows print at the end. |
+| `-m all` | Format-serial mode: the chain advances one format at a time, and the next format starts only after every worker of the current one has finished. On a terminal the live block names the current format and draws one line per thread (steps, current value, elapsed, steps/s), then is replaced by the table when all formats end; with stdout redirected the block is off and rows print at the end. |
 | `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for the first format, 1 for the rest; `-j 1,2,4` in order; no pinning by itself (`--pin` does the pinning; in `-m all` it distributes cores to workers). |
 | `--only <formats>` / `--modes <formats>` | Subset in `-m all`. |
 | `-t <s>` / `--timeout <s>` | Seconds; `0` = until termination (default). |
@@ -287,6 +287,6 @@ The bracketed counter shows `done/total` only when `--steps` fixes a budget; the
 
 Every single-format run closes with that `TOTAL` footer, quiet or not (omitted under `--json`, which owns stdout; `--dump`/`--dump-events` imply quiet yet keep the footer). `-m all` never prints it and still ends with its summary table.
 
-## Risks of concurrent mode
+## Risks of format-serial mode
 
 Pinned workers can starve the OS (pin fewer cores on small machines); sustained 100% load causes thermal throttling; included DPD workers stay loaded longer; always pair `-l -1` with `-t`; this tool targets test machines, not production hosts.

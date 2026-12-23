@@ -842,23 +842,33 @@ static int build_only_chain(const char *csv, int *ids, int cap) {
  * worker index, bound core). Cursor-up escapes are used only on a real console
  * (see fw_stdout_is_tty), and the block is clipped to the console height so a
  * redraw can never scroll and desynchronise the line count. */
-static void all_live_frame(const int *ids, const int *off, const int *per, int n, int nthreads,
+/* One frame of the all-mode live block. Formats are walked one at a time, so
+   the block shows the format that currently owns the workers plus one line per
+   worker thread of that format; `wbase` is the worker's index in the global
+   slot numbering (used for the --pin mapping and the progress slot). */
+static void all_live_frame(int fmt_id, int fmt_idx, int fmt_total, int workers, int wbase,
                            int pin_base, const fw_progress *prog, double timeout_s, int *drawn) {
-    if (*drawn > 0) printf("\033[%dA", *drawn);
+    int old_drawn = *drawn;
+    if (old_drawn > 0) printf("\033[%dA", old_drawn);
     int rows = fw_screen_rows();
-    int budget = rows - 6; /* banner, section, note and a couple of spare lines */
+    int budget = rows - 7; /* banner, section, note, format header and a couple of spare lines */
     if (budget < 4) budget = 4;
-    int total = nthreads;
+    int total = workers;
     int shown = total;
     int clipped = 0;
     if (total > budget) {
         shown = budget - 1; /* last line becomes the "and N more" note */
         clipped = 1;
     }
-    for (int t = 0; t < shown; ++t) {
-        int i = 0;
-        while (i < n - 1 && t >= off[i] + per[i]) ++i;
-        int k = t - off[i];
+    const fw_fmt *cf = fw_fmt_by_id(fmt_id);
+    char head[192];
+    snprintf(head, sizeof(head),
+             fw_tr("-- 格式 %d/%d: %s · %d worker（该格式跑完才轮到下一个）",
+                   "-- format %d/%d: %s · %d worker (the next format starts only after this one ends)"),
+             fmt_idx + 1, fmt_total, cf ? cf->name : "?", workers);
+    printf("\r\033[K\033[2m%s\033[0m\n", head);
+    for (int k = 0; k < shown; ++k) {
+        int t = wbase + k;
         uint64_t steps = 0, us = 0;
         char text[120];
         fw_progress_read(&prog[t], &steps, &us, text, sizeof(text));
@@ -892,7 +902,7 @@ static void all_live_frame(const int *ids, const int *off, const int *per, int n
             snprintf(core, sizeof(core), "c%02d", cpu);
         else
             snprintf(core, sizeof(core), "--");
-        const fw_fmt *f = fw_fmt_by_id(ids[i]);
+        const fw_fmt *f = fw_fmt_by_id(fmt_id);
         /* The block is redrawn with cursor-up, so a line that wraps would break
            the line count; keep the value field inside 34 columns like the
            single-format live line does. The table and --json keep the full text. */
@@ -906,9 +916,9 @@ static void all_live_frame(const int *ids, const int *off, const int *per, int n
         }
         printf("\r\033[K\033[2m[%16s]\033[0m \033[1m%-11s\033[0m \033[2mw%d/%d %s\033[0m = %-26s "
                "\033[2m%s\033[0m  \033[32m%9s\033[0m steps/s\n",
-               grouped, f ? f->name : "?", k + 1, per[i], core, disp, tail, rate);
+               grouped, f ? f->name : "?", k + 1, workers, core, disp, tail, rate);
     }
-    *drawn = shown;
+    int newdrawn = 1 + shown;
     if (clipped) {
         char note[160];
         snprintf(note, sizeof(note),
@@ -916,8 +926,16 @@ static void all_live_frame(const int *ids, const int *off, const int *per, int n
                        "… %d more threads not shown (console height %d; the final table aggregates per format)"),
                  total - shown, rows);
         printf("\r\033[K\033[2m%s\033[0m\n", note);
-        *drawn = shown + 1;
+        newdrawn += 1;
     }
+    /* A later format may have fewer workers than the previous frame; wipe the
+       lines it no longer owns instead of leaving stale rows on screen. */
+    if (newdrawn < old_drawn) {
+        int extra = old_drawn - newdrawn;
+        for (int e = 0; e < extra; ++e) printf("\r\033[K\033[1B");
+        printf("\033[%dA\r", extra);
+    }
+    *drawn = newdrawn;
     fflush(stdout);
 }
 
@@ -1072,25 +1090,28 @@ static int run_all(void) {
     if (human) {
         char s1[256], s2[256];
         snprintf(s1, sizeof(s1), "%s · %s", FW_CC_NAME, fw_cpu_brand());
+        int maxw = 0;
+        for (int i = 0; i < n; ++i)
+            if (per[i] > maxw) maxw = per[i];
         snprintf(s2, sizeof(s2),
-                 fw_tr("%d 种格式 · %d worker · %s · delay %.3f ms · timeout %d s · 起点 %s",
-                       "%d formats · %d workers · %s · delay %.3f ms · timeout %d s · start %s"),
-                 n, nthreads,
+                 fw_tr("%d 种格式 · 格式串行 · 每格式至多 %d worker · %s · delay %.3f ms · timeout %d s · 起点 %s",
+                       "%d formats · one format at a time · up to %d worker(s) per format · %s · delay %.3f ms · timeout %d s · start %s"),
+                 n, maxw,
                  g_opt.only_csv && *g_opt.only_csv ? fw_tr("--only 子集", "--only subset")
                                                    : fw_tr("默认链", "default chain"),
                  g_opt.delay_ms, (int)g_timeout_sec, start_kind_name(g_opt.start_kind));
         cui_banner(s1, s2);
-        cui_section(fw_tr("-m all 并发遍历", "-m all concurrent walk"));
+        cui_section(fw_tr("-m all 逐格式遍历", "-m all serial walk"));
         if (!live_ui) cui_table_header();
         if (live_ui) {
             snprintf(s1, sizeof(s1),
-                     fw_tr("已启动 %d 个 worker（每个 worker 单线程跑一个格式，格式之间并行）；实时块每 %lld ms 刷新一次，每线程一行",
-                           "started %d workers (one format per worker, one thread each, formats run in parallel); the live block refreshes every %lld ms, one line per thread"),
+                     fw_tr("格式逐个串行：每种格式起自己的 worker（-j 指定，默认 1；共 %d 个槽位），当前格式跑完才轮到下一个；实时块每 %lld ms 刷新一次，每线程一行",
+                           "formats run one at a time: each format gets its own workers (-j, default 1; %d slots in total) and the next format starts only after the current one ends; the live block refreshes every %lld ms, one line per thread"),
                      nthreads, live_ms);
         } else {
             snprintf(s1, sizeof(s1),
-                     fw_tr("已启动 %d 个 worker（每个 worker 单线程跑一个格式，格式之间并行）；stdout 不是终端，实时块关闭，结果在结束后一次打印",
-                           "started %d workers (one format per worker, one thread each, formats run in parallel); stdout is not a terminal, live block off, rows print at the end"),
+                     fw_tr("格式逐个串行：每种格式起自己的 worker（-j 指定，默认 1；共 %d 个槽位），当前格式跑完才轮到下一个；stdout 不是终端，实时块关闭，结果在结束后一次打印",
+                           "formats run one at a time: each format gets its own workers (-j, default 1; %d slots in total) and the next format starts only after the current one ends; stdout is not a terminal, live block off, rows print at the end"),
                      nthreads);
         }
         cui_note(s1);
@@ -1108,15 +1129,20 @@ static int run_all(void) {
     double t0 = fw_now_ms();
     _Atomic int running = 0;
     for (int pass = 0; pass < passes; ++pass) {
-        int t = 0;
-        atomic_store(&running, 0);
+        /* Format-serial scheduling: only the workers of the current format are
+           alive; the next format in the chain is started after every worker of
+           this format has finished and been joined. */
         for (int i = 0; i < n; ++i) {
             const fw_fmt *f = fw_fmt_by_id(ids[i]);
             if (!f) continue;
             fw_val start = fw_val_from_double(f, isfinite(g_opt.start_val) ? g_opt.start_val : 1.0,
                                               g_opt.start_kind, NULL);
             fw_val fac = fw_val_factor(f, g_opt.factor, g_opt.step_mode);
-            for (int k = 0; k < per[i]; ++k) {
+            int base = off[i];
+            int nw = per[i];
+            atomic_store(&running, 0);
+            for (int k = 0; k < nw; ++k) {
+                int t = base + k;
                 args[t].f = f;
                 args[t].start = start;
                 args[t].fac = fac;
@@ -1132,27 +1158,40 @@ static int run_all(void) {
                 /* A thread that never started must not leave the counter up, or the
                    render loop below would wait for it forever. */
                 if (!threads[t] && live_ui) atomic_fetch_sub(&running, 1);
-                ++t;
             }
-        }
-        if (live_ui) {
-            double interval = (double)live_ms;
-            while (atomic_load(&running) > 0) {
-                all_live_frame(ids, off, per, n, nthreads, g_pin_core, prog, (double)g_timeout_sec,
-                               &drawn);
-                fw_sleep_ms(interval);
+            if (live_ui) {
+                /* Draw a frame as soon as the format starts, then poll in short
+                   slices: sleeping a whole refresh interval here would make a
+                   finished format drag the wall clock up to the next tick. */
+                double interval = (double)live_ms;
+                double due = fw_now_ms() + interval;
+                all_live_frame(ids[i], i, n, nw, base, g_pin_core, prog,
+                               (double)g_timeout_sec, &drawn);
+                while (atomic_load(&running) > 0) {
+                    double now = fw_now_ms();
+                    if (now >= due) {
+                        all_live_frame(ids[i], i, n, nw, base, g_pin_core, prog,
+                                       (double)g_timeout_sec, &drawn);
+                        due = now + interval;
+                    } else {
+                        double d = due - now;
+                        fw_sleep_ms(d > 1.0 ? 1.0 : d);
+                    }
+                }
             }
-        }
-        for (int k = 0; k < t; ++k) {
-            if (threads[k]) fw_thread_join(threads[k]);
-            threads[k] = NULL;
-        }
-        for (int k = 0; k < t; ++k) {
-            int s = args[k].slot;
-            fw_u128_add(&agg[s].steps, &args[k].res.steps);
-            if (args[k].res.elapsed_ms > agg[s].elapsed_ms) agg[s].elapsed_ms = args[k].res.elapsed_ms;
-            if (bestk[s] < 0 || fw_u128_cmp(&args[k].res.steps, &args[bestk[s]].res.steps) > 0)
-                bestk[s] = k;
+            for (int k = 0; k < nw; ++k) {
+                int t = base + k;
+                if (threads[t]) fw_thread_join(threads[t]);
+                threads[t] = NULL;
+            }
+            for (int k = 0; k < nw; ++k) {
+                int t = base + k;
+                int s = args[t].slot;
+                fw_u128_add(&agg[s].steps, &args[t].res.steps);
+                if (args[t].res.elapsed_ms > agg[s].elapsed_ms) agg[s].elapsed_ms = args[t].res.elapsed_ms;
+                if (bestk[s] < 0 || fw_u128_cmp(&args[t].res.steps, &args[bestk[s]].res.steps) > 0)
+                    bestk[s] = t;
+            }
         }
     }
     double wall = fw_now_ms() - t0;
@@ -1221,7 +1260,7 @@ static int run_all(void) {
             rate_str(overall, rtot, sizeof(rtot));
             cui_table_total(stot, wall, rtot);
             ms_str(wall, wt, sizeof(wt));
-            snprintf(s1, sizeof(s1), fw_tr("墙钟 %s · 合计 %s 步 · %.2f worker/格式 · 循环 %d 轮", "wall %s · %s steps · %.2f workers/format · %d pass(es)"),
+            snprintf(s1, sizeof(s1), fw_tr("墙钟 %s · 合计 %s 步 · %.2f worker/格式 · 格式串行 · 循环 %d 轮", "wall %s · %s steps · %.2f workers/format · formats serial · %d pass(es)"),
                      wt, stot, n > 0 ? (double)nthreads / (double)n : 0.0, passes);
             cui_note(s1);
         }

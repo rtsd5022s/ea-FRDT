@@ -21,7 +21,7 @@ ea-FRDT walks from 1.0 to `+inf` without choosing inputs. Reference steps (×1.0
 
 ### Fig leaf two: best case, worst case hidden
 
-Peak GFLOPS assumes full vectors, warm L1, no mispredicts, no misses; many benchmarks keep the best of several runs. ea-FRDT walks once to the end. In concurrent mode workers should agree on reference step counts when arithmetic is correct; speed (not steps) fluctuates with cache contention, scheduling jitter, and thermal throttling.
+Peak GFLOPS assumes full vectors, warm L1, no mispredicts, no misses; many benchmarks keep the best of several runs. ea-FRDT walks once to the end. In format-serial mode each format runs `-j` workers (1 by default, formats one at a time), and workers of one format should agree on reference step counts when arithmetic is correct; speed (not steps) fluctuates with cache contention, scheduling jitter, and thermal throttling.
 
 ### Fig leaf three: bit patterns never shown
 
@@ -41,7 +41,7 @@ Subnormal arithmetic is microcode-slow on many FPUs; benchmark inputs stay norma
 
 ### Fig leaf seven: single-threaded heroics, no multi-core contention
 
-`-m all` no longer pins cores or raises priority: it starts `-j` threads per chain format (1 by default), all at the OS default priority, and lets the scheduler spread them across cores; each worker keeps its state on its own stack and results are merged per format after join. Deterministic step counts across workers coexist with speed variation from contention and throttling.
+`-m all` walks the chain one format at a time: each format starts `-j` threads (1 by default), and the next format gets its turn only after every thread of the current one has been joined. By default no cores are pinned and no priority is raised — all threads run at the OS default priority and the scheduler spreads them — (opt-in `--pin` binds worker slot t to a core; `--boost` is single-format only). Each worker keeps its state on its own stack and results are merged per format after join. Deterministic step counts across workers coexist with speed variation from contention and throttling.
 
 ## 3. What ea-FRDT removes
 
