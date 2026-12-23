@@ -186,6 +186,9 @@ Expect-Exit2 'steps abc' @('0','-m','f32','--steps','abc')
 Expect-Exit2 'steps -1' @('0','-m','f32','--steps','-1')
 Expect-Exit2 'steps 1000000001' @('0','-m','f32','--steps','1000000001')
 Expect-Exit2 'pin out of range' @('0','-m','f32','--pin',([string]$script:hw))
+Expect-Exit2 'pin negative' @('0','-m','f32','--pin','-1')
+Expect-Exit2 'pin overflow' @('0','-m','f32','--pin','99999999999999999999')
+Expect-Exit2 'sample-window negative' @('0','-m','f32','--sample-window','-1','--steps','1','-q')
 Expect-Exit2 'refresh abc' @('0','-m','f32','--refresh','abc')
 Expect-Exit2 'factor 0' @('0','-m','f32','-k','0')
 Expect-Exit2 'factor -1' @('0','-m','f32','-k','-1')
@@ -314,9 +317,17 @@ foreach ($jc in $jobCases) {
     $eq = ($got.Count -eq $want.Count) -and (($got -join ',') -eq ($want -join ','))
     Check ($ec -eq 0 -and $eq -and @($j.formats).Count -eq 13) "all -j '$($jc.spec)' workers=$($got -join ',') (ec=$ec)"
 }
-foreach ($bad in @('4-1','1-','abc','1,',',1','1,,2','1-2-3','1--2')) {
+foreach ($bad in @('4-1','1-','abc','1,',',1','1,,2','1-2-3','1--2','','-1','-2--1')) {
     Expect-Exit2 "all invalid -j $bad" @('0','-m','all','-j',$bad,'--steps','1','-q','-y')
 }
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','1,bad','--steps','1','-q','-y')
+$badOut = if (Test-Path -LiteralPath $script:so) { (Get-Item -LiteralPath $script:so).Length } else { 0 }
+Check ($ec -eq 2 -and $badOut -eq 0) "all invalid -j tail after chain cap exits 2 (ec=$ec bytes=$badOut)"
+Expect-Exit2 'all empty --only' @('0','-m','all','--only','','--steps','1','-q','-y')
+Expect-Exit2 'all trailing comma --only' @('0','-m','all','--only','f32,','--steps','1','-q','-y')
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f32','--steps','1','-q','--json','-y')
+$j = Read-Json $script:so
+Check ($ec -eq 0 -and $j -and @($j.formats).Count -eq 1 -and $j.total_steps -eq 1) "all duplicate --only deduplicated (ec=$ec)"
 End-Group
 
 Begin-Group 'all-only-flags'

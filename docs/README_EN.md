@@ -93,7 +93,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 119,808 bytes (about 117 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
+clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 120,832 bytes (about 118 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
 
 ## Quick start
 
@@ -182,14 +182,14 @@ The default `-m all` chain has 13 of 17 formats: DPD32/64/128 and Dec128 are exc
 | Flag | Meaning |
 |---|---|
 | `-m all` | Format-serial mode: the chain advances one format at a time, and the next format starts only after every worker of the current one has finished. On a terminal the live block names the current format and draws one line per thread (steps, current value, elapsed, steps/s), then is replaced by the table when all formats end; with stdout redirected the block is off and rows print at the end. |
-| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for every format (the last entry carries on to the remaining formats); `-j 1,2,4` in order; inclusive ranges work too (`-j 1-4` equals `1,2,3,4`, mixed forms accepted, and a short spec repeats its last entry for the remaining formats); descending or truncated ranges exit 2; those workers run in parallel only inside their own format slice, and hard pinning is on by default: worker k of each format is bound to `(base+k) % logical_cores`, base 0 unless `--pin <core>` shifts it. |
-| `--only <formats>` / `--modes <formats>` | Subset in `-m all`. |
+| `-j <spec>` / `--jobs <spec>` | Workers per chain format, positionally: `-j 4` = 4 threads for every format (the last entry carries on to the remaining formats); `-j 1,2,4` in order; inclusive ranges work too (`-j 1-4` equals `1,2,3,4`, mixed forms accepted, and a short spec repeats its last entry for the remaining formats); empty, negative, descending/truncated and trailing invalid tokens after slots are full all exit 2; those workers run in parallel only inside their own format slice, and hard pinning is on by default: worker k of each format is bound to `(base+k) % logical_cores`, base 0 unless `--pin <core>` shifts it. |
+| `--only <formats>` / `--modes <formats>` | Subset in `-m all`; duplicate names/aliases are deduplicated so a format is never counted twice; empty value, trailing comma or unknown format exits 2. |
 | `-t <s>` / `--timeout <s>` | Seconds; `0` = until termination (default). |
 | `-l <n>` / `--loop <n>` | `1` default (`0`→1), `-1` infinite, `>1` repeats (cap 1,000,000). |
 | `-r <ms>` / `--refresh <ms>` | Monitor refresh; default `0` (every step), `1000` ms in `-m all`. |
 | `--steps <n>` | Stop after exactly N steps (JSON token `fixed`, terminal/footer text `fixed-steps`; default `0`=off, complementary to wall-clock `-t`); applies to all 17 formats including DPD×3; invalid value exits 2; default behavior unchanged. |
 | `--self-test` | Pure-logic preflight (CRC-32 / DPD round-trip / BID bit-width metadata / hex parse / sanitize); prints `CHECKS=n FAILS=n` and exits without stressing. |
-| `--pin <core>` | Bind threads to cores. Single format: this thread (off by default). `-m all`: **hard-pinned by default** — worker k of each format uses `(core+k) % logical_cores`, with the base defaulting to 0 and an explicit value only shifting it. Out-of-range → exit 2; a failed bind degrades to unpinned (live block marks it `*`); affinity is restored on exit. |
+| `--pin <core>` | Bind threads to cores. Single format: this thread (off by default). `-m all`: **hard-pinned by default** — worker k of each format uses `(core+k) % logical_cores`, with the base defaulting to 0 and an explicit value only shifting it. Negative or out-of-range → exit 2; a failed bind degrades to unpinned (live block marks it `*`); affinity is restored on exit. |
 | `--boost` | Single format only: raise thread priority (default off); rejected in `-m all` (exit 2); restored on exit; no-op where unsupported. |
 | `--priority <level>` (aliases `--prio` / `--process-priority`) | Process-wide priority, default `normal` (not touched unless passed); levels `low` / `below-normal` / `normal` / `above-normal` / `high` / `realtime` (case-insensitive; aliases `idle` / `below` / `above` / `rt` also accepted). Windows maps to process priority classes, POSIX to nice 19/10/0/-5/-10, and realtime to `SCHED_RR` priority 1; applies to single-format, `-m all`, `--pairwise` and `--probe`. `high` / `realtime` print a red `[!!!]` warning on stderr (possible system instability/unresponsiveness); if the OS refuses the change a yellow warning is printed and the run continues; unknown/missing value exits 2. |
 | `--max-seconds <s>` | Wall-clock cap independent of `-t` (default `0`=off); expiry still maps to `timeout` (no new reason enum); invalid value exits 2. |

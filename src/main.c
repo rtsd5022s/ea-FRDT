@@ -7,6 +7,8 @@
 #include "fw_str.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -60,8 +62,9 @@ static options g_opt = {"f32", 0, false, FW_START_DEFAULT, FW_STEP_X102, FW_DISP
 static int parse_int_arg(const char *s, long long *out) {
     if (!s || !*s) return 0;
     char *end = NULL;
+    errno = 0;
     long long v = strtoll(s, &end, 10);
-    if (!end || *end != '\0') return 0;
+    if (!end || *end != '\0' || errno == ERANGE) return 0;
     *out = v;
     return 1;
 }
@@ -658,7 +661,10 @@ static int run_pairwise(void) {
     char a[32], b[32];
     const char *csv = g_opt.pairwise_csv;
     const char *comma = strchr(csv, ',');
-    if (!comma) return 2;
+    if (!comma) {
+        cui_error(fw_tr("错误：--pairwise 需要 A,B 二元组", "error: --pairwise requires an A,B pair"));
+        return 2;
+    }
     size_t n = (size_t)(comma - csv);
     if (n >= sizeof(a)) return 2;
     memcpy(a, csv, n);
@@ -846,42 +852,46 @@ static void worker_main(void *p) {
  * spec is malformed. */
 static int parse_jobs(const char *spec, int hw, int *out, int cap) {
     for (int i = 0; i < cap; ++i) out[i] = 1;
-    if (!spec || !*spec) return 0;
+    if (!spec) return 0;
+    if (!*spec) return -1;
     int n = 0;
     const char *p = spec;
-    while (*p) {
+    for (;;) {
         while (*p == ' ' || *p == '\t') ++p;
-        if (n >= cap) break;
+        if (*p == '\0') return -1; /* empty token, trailing comma or blank spec */
+        if (*p == '-') return -1; /* negative counts are not valid */
+        errno = 0;
         char *end = NULL;
         long a = strtol(p, &end, 10);
-        if (end == p) return -1;
+        if (end == p || errno == ERANGE || a < 0) return -1;
         p = end;
         while (*p == ' ' || *p == '\t') ++p;
         long b = a;
         if (*p == '-') {
             ++p;
             while (*p == ' ' || *p == '\t') ++p;
+            errno = 0;
             char *e2 = NULL;
             b = strtol(p, &e2, 10);
-            if (e2 == p || b < a) return -1;
+            if (e2 == p || errno == ERANGE || b < a) return -1;
             p = e2;
             while (*p == ' ' || *p == '\t') ++p;
         }
+        /* Keep consuming and validating the whole spec even after the chain
+           slots are full, so a trailing invalid token can never slip through. */
         for (long v = a; n < cap; ++v) {
-            out[n++] = v > 0 ? (int)v : 1;
+            long cv = v > 0 ? v : 1;
+            if (hw > 0 && cv > hw) cv = hw;
+            out[n++] = (int)cv;
             if (v == b) break;
         }
         if (*p == ',') {
             ++p;
-            while (*p == ' ' || *p == '\t') ++p;
-            if (*p == '\0') return -1;
             continue;
         }
         if (*p == '\0') break;
         return -1;
     }
-    for (int i = 0; i < cap; ++i)
-        if (out[i] > hw && hw > 0) out[i] = hw;
     return n;
 }
 
@@ -894,27 +904,47 @@ static int default_chain(int *ids) {
 }
 
 static int build_only_chain(const char *csv, int *ids, int cap) {
+    if (!csv || !*csv) {
+        cui_error(fw_tr("错误：--only 需要至少一个格式", "error: --only needs at least one format"));
+        return -1;
+    }
     int n = 0;
     const char *p = csv;
-    while (*p && n < cap) {
+    while (*p) {
         const char *c = strchr(p, ',');
         size_t len = c ? (size_t)(c - p) : strlen(p);
+        if (len >= 32) {
+            cui_error(fw_tr("错误：--only 含过长的格式名", "error: --only has an overlong format token"));
+            return -1;
+        }
         char tok[32];
-        if (len >= sizeof(tok)) len = sizeof(tok) - 1;
         memcpy(tok, p, len);
         tok[len] = '\0';
         fw_trim_ws(tok);
         for (char *q = tok; *q; ++q) *q = (char)tolower((unsigned char)*q);
         const fw_fmt *f = fw_fmt_by_token(tok);
-        if (f) ids[n++] = f->id;
-        else {
+        if (!f) {
             char msg[128];
             snprintf(msg, sizeof(msg), fw_tr("错误：--only 含未知格式 '%s'", "error: only has unknown format '%s'"), tok);
             cui_error(msg);
             return -1;
         }
+        int dup = 0;
+        for (int i = 0; i < n; ++i)
+            if (ids[i] == f->id) { dup = 1; break; }
+        if (!dup) {
+            if (n >= cap) {
+                cui_error(fw_tr("错误：--only 格式过多", "error: --only has too many formats"));
+                return -1;
+            }
+            ids[n++] = f->id;
+        }
         if (!c) break;
         p = c + 1;
+        if (*p == '\0') {
+            cui_error(fw_tr("错误：--only 含空格式名（尾随逗号）", "error: --only has an empty format token (trailing comma)"));
+            return -1;
+        }
     }
     return n;
 }
@@ -1034,7 +1064,7 @@ static void all_live_clear(int drawn) {
 static int run_all(void) {
     int ids[32];
     int n;
-    if (g_opt.only_csv && *g_opt.only_csv) {
+    if (g_opt.only_csv) {
         n = build_only_chain(g_opt.only_csv, ids, 32);
         if (n < 0) return 2;
     } else {
@@ -1568,8 +1598,8 @@ static int parse_options(int argc, char **argv) {
         }
         if (!strcmp(a, "--pin")) {
             long long v = 0;
-            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
-                cui_error(fw_tr("错误：--pin 应为整数核编号", "error: --pin must be an integer core id"));
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v) || v < 0 || v > INT_MAX) {
+                cui_error(fw_tr("错误：--pin 应为非负整数核编号", "error: --pin must be a non-negative integer core id"));
                 return 2;
             }
             g_pin_core = (int)v;
@@ -1604,11 +1634,11 @@ static int parse_options(int argc, char **argv) {
         }
         if (!strcmp(a, "--sample-window")) {
             long long v = 0;
-            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v)) {
-                cui_error(fw_tr("错误：--sample-window 应为整数毫秒", "error: --sample-window must be integer ms"));
+            if (i + 1 >= argc || !parse_int_arg(argv[++i], &v) || v < 0) {
+                cui_error(fw_tr("错误：--sample-window 应为非负整数毫秒", "error: --sample-window must be non-negative integer ms"));
                 return 2;
             }
-            g_sample_window_ms = v < 0 ? 0 : v;
+            g_sample_window_ms = v;
             continue;
         }
         if (!strcmp(a, "--preset") || !strcmp(a, "--iron")) {

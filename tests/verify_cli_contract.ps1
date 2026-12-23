@@ -337,7 +337,7 @@ $m27w = ''
 if ($m27t) { try { $m27w = ((($m27t | ConvertFrom-Json).workers) -join ',') } catch { $m27w = 'parse-error' } }
 Check ($ec -eq 0 -and $m27w -eq '4,4') "M27 -j 4 applies to every format (workers=$m27w)"
 $m28 = Join-Path $TmpDir 'm28.out'
-$ec = Invoke-Cli @('0','-m','all','--only','f32,f16,f64,fp128,fp32','-j','1-4','--steps','1','-q','--json') $m28 (Join-Path $TmpDir 'm28.err')
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f16,f64,fp128,bf16','-j','1-4','--steps','1','-q','--json') $m28 (Join-Path $TmpDir 'm28.err')
 $m28t = if (Test-Path $m28) { Get-Content $m28 -Raw } else { '' }
 $m28w = ''
 if ($m28t) { try { $m28w = ((($m28t | ConvertFrom-Json).workers) -join ',') } catch { $m28w = 'parse-error' } }
@@ -393,6 +393,42 @@ $m36e = Join-Path $TmpDir 'm36.err'
 $ec = Invoke-Cli @('--pairwise','dec32,dpd32','--priority','low','--json') $m36 $m36e
 $m36j = if (Test-Path $m36) { try { (Get-Content $m36 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
 Check ($ec -eq 0 -and $m36j -and $m36j.mode -eq 'pairwise' -and $m36j.match -eq $true) "M36 --priority accepted on pairwise path (ec=$ec)"
+$m37 = Join-Path $TmpDir 'm37.out'
+$ec = Invoke-Cli @('0','-m','all','--only','','--steps','1','-q') $m37 (Join-Path $TmpDir 'm37.err')
+$m37out = if (Test-Path $m37) { (Get-Item $m37).Length } else { -1 }
+Check ($ec -eq 2 -and $m37out -eq 0) "M37 empty --only exits 2 with empty stdout (ec=$ec bytes=$m37out)"
+$m38 = Join-Path $TmpDir 'm38.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32,f32','--steps','1','-q','--json','-y') $m38 (Join-Path $TmpDir 'm38.err')
+$m38j = if (Test-Path $m38) { try { (Get-Content $m38 -Raw) | ConvertFrom-Json } catch { $null } } else { $null }
+Check ($ec -eq 0 -and $m38j -and @($m38j.formats).Count -eq 1 -and $m38j.total_steps -eq 1) "M38 duplicate --only entries are deduplicated (ec=$ec)"
+$m39 = Join-Path $TmpDir 'm39.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32,','--steps','1','-q') $m39 (Join-Path $TmpDir 'm39.err')
+$m39out = if (Test-Path $m39) { (Get-Item $m39).Length } else { -1 }
+Check ($ec -eq 2 -and $m39out -eq 0) "M39 trailing comma in --only exits 2 with empty stdout (ec=$ec bytes=$m39out)"
+$m40 = Join-Path $TmpDir 'm40.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','','--steps','1','-q') $m40 (Join-Path $TmpDir 'm40.err')
+$m40out = if (Test-Path $m40) { (Get-Item $m40).Length } else { -1 }
+Check ($ec -eq 2 -and $m40out -eq 0) "M40 empty -j spec exits 2 with empty stdout (ec=$ec bytes=$m40out)"
+$m41 = Join-Path $TmpDir 'm41.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','-1','--steps','1','-q') $m41 (Join-Path $TmpDir 'm41.err')
+$m41out = if (Test-Path $m41) { (Get-Item $m41).Length } else { -1 }
+Check ($ec -eq 2 -and $m41out -eq 0) "M41 negative -j count exits 2 with empty stdout (ec=$ec bytes=$m41out)"
+$m42 = Join-Path $TmpDir 'm42.out'
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','1,bad','--steps','1','-q') $m42 (Join-Path $TmpDir 'm42.err')
+$m42out = if (Test-Path $m42) { (Get-Item $m42).Length } else { -1 }
+Check ($ec -eq 2 -and $m42out -eq 0) "M42 invalid -j tail after the chain cap exits 2 (ec=$ec bytes=$m42out)"
+$m43 = Join-Path $TmpDir 'm43.out'
+$ec = Invoke-Cli @('0','-m','f32','--pin','-1','--steps','1','-q') $m43 (Join-Path $TmpDir 'm43.err')
+$m43out = if (Test-Path $m43) { (Get-Item $m43).Length } else { -1 }
+Check ($ec -eq 2 -and $m43out -eq 0) "M43 negative --pin exits 2 instead of disabling pinning (ec=$ec bytes=$m43out)"
+$m44 = Join-Path $TmpDir 'm44.out'
+$ec = Invoke-Cli @('0','-m','f32','--pin','99999999999999999999','--steps','1','-q') $m44 (Join-Path $TmpDir 'm44.err')
+$m44out = if (Test-Path $m44) { (Get-Item $m44).Length } else { -1 }
+Check ($ec -eq 2 -and $m44out -eq 0) "M44 overflowing --pin exits 2 (ec=$ec bytes=$m44out)"
+$m45 = Join-Path $TmpDir 'm45.out'
+$ec = Invoke-Cli @('0','-m','f32','--sample-window','-1','--steps','1','-q') $m45 (Join-Path $TmpDir 'm45.err')
+$m45out = if (Test-Path $m45) { (Get-Item $m45).Length } else { -1 }
+Check ($ec -eq 2 -and $m45out -eq 0) "M45 negative --sample-window exits 2 instead of clamping (ec=$ec bytes=$m45out)"
 
 Write-Host ("CONTRACT_CHECKS={0} TOTAL_FAILS={1}" -f $checks, $fails.Count)
 if ($fails.Count -ne 0) { $fails | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }

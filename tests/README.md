@@ -23,12 +23,12 @@ pwsh tests/run_format_matrix.ps1
 |---|---|---|
 | `run_tests.ps1` | 编排器：12 个 C TU 编译（C23） → 生成 36 个样本形态（30 个 LE/BE 对样本 + 6 个裸流/`-m all` 形态）→ 调用 endian / raw / CLI 契约 / 全参数矩阵 / 参考二进制差分五个校验器 → 第 8 步做打包往返（configure → build → install 到临时 prefix → 独立 `find_package(eafrdt)` 消费者 → 运行），汇总成败 | 0 全绿 / 1 失败 |
 | `run_format_matrix.ps1` | 全 17 格式算术步进矩阵：逐格式单格式静默 `--json`、不限速自然终止，断言格式被识别、步数 >0、退出原因与确定性步数精确匹配；覆盖 fk-bin / bit-sim / extended / BID / DPD 五类引擎 | 0 全绿 / 1 失败 |
-| `run_param_matrix.ps1` | 全参数矩阵回归（416 项）：17 格式与别名、5 种步进 × 17 格式、起点/倍率、显示格式/位数/位型/语言、控制与超时、完整非法参数守卫、进程优先级六档/别名/红色告警/非法值、pairwise/probe/dump 修饰符/compare/dump-events、`-m all` 的 `-j` 展开/延续/非法规格、`--only` 17 格式与单格式、强绑核/默认链/实时块；含 dec128 1 ULP 精确值断言；由 `run_tests.ps1` 第 6b 步调用 | 0 全绿 / 1 失败 |
+| `run_param_matrix.ps1` | 全参数矩阵回归（426 项）：17 格式与别名、5 种步进 × 17 格式、起点/倍率、显示格式/位数/位型/语言、控制与超时、完整非法参数守卫、`--only` 去重/空值/尾随逗号、`-j` 空值/负值/尾部非法项、进程优先级六档/别名/红色告警/非法值、pairwise/probe/dump 修饰符/compare/dump-events、`-m all` 的 `-j` 展开/延续/非法规格、`--only` 17 格式与单格式、强绑核/默认链/实时块；含 dec128 1 ULP 精确值断言；由 `run_tests.ps1` 第 6b 步调用 | 0 全绿 / 1 失败 |
 | `verify_endian.py` | 字节序/宽度几何对拍：LE/BE 互逆、1B 不翻转、模数对齐、无头 magic、首记录位恒等 | 0 无 FAIL / 1 有 FAIL |
 | `verify_raw.py` | 裸流行为：`--dump-raw` 与 `--dump-no-header` 字节等价、无 magic、packed 3B 模数、`-m all` 删除空文件、普通 all 留 256B 空壳，并复用 `dump_inspect.py` 校验 v2/all_v2 | 0 无 FAIL / 1 有 FAIL |
 | `verify_parity.ps1` | 与已退役 C++ 参考二进制（`dist\ea-FRDT.exe`）的差分回归：17 格式全程步数/退出原因/终值三字段逐项对拍；`--steps 200` 的 v2 载荷逐字节比对；tf32 `--dump-packed` 3 B 紧排专项。fp128 载荷另以 `oracle_fp128.py`（112 位二进制精确 RNE）为权威、dec128 以 `oracle_dec128.py`（34 位十进制精确 RNE）为权威做逐条断言；与参考二进制的字节差以 `INFO` 输出精确数值（参考 exe 自身带 u256 carry 缺陷，fp128 偏 1 ulp）；参考二进制缺失时整步 SKIP（退出 0） | 0 无 FAIL / 1 有 FAIL |
 | `ci_smoke.sh` | CI 单片入口（bash，Linux 与 MSYS2 通用）：Release 构建并**对任何 `warning:` 判失败** → `--self-test` → 五类引擎各跑一次单格式 JSON 断言（`c_std`、无 `cpp_std`）→ 三份 v2 dump 过 `dump_inspect.py` 双 CRC/几何 → fp128/dec128 过精确模型 oracle → install + `pkg-config` 版本与可重定位前缀断言 + 外部 consumer + `test_capi` → 1 MiB 体积红线 | 0 全绿 / 1 失败 |
-| `verify_cli_contract.ps1` | CLI 行为契约（A–T 组共 118 项）：退出码守卫、纯 JSON 流、警告路由、underflow 终止值、`0x0B` packed 位、help 漂移守卫，进程优先级六档/别名/红色告警/错误守卫，以及 W2 opt-in（`--self-test`/`--steps`/`--pin`/`--dump-events`）与 W3 opt-in（`--max-seconds`/`--preset iron`/`--pairwise`/`--sample-window`/`--probe boundaries`）；由 `run_tests.ps1` 第 6 步调用 | 0 无 FAIL / 1 有 FAIL |
+| `verify_cli_contract.ps1` | CLI 行为契约（A–T 组共 127 项）：退出码守卫、纯 JSON 流、警告路由、underflow 终止值、`0x0B` packed 位、help 漂移守卫，进程优先级六档/别名/红色告警/错误守卫，`--only`/`-j`/`--pin`/`--sample-window` 边界守卫，以及 W2 opt-in（`--self-test`/`--steps`/`--pin`/`--dump-events`）与 W3 opt-in（`--max-seconds`/`--preset iron`/`--pairwise`/`--sample-window`/`--probe boundaries`）；由 `run_tests.ps1` 第 6 步调用 | 0 无 FAIL / 1 有 FAIL |
 
 > 裸流（raw）无 `EAFRDT2` magic，`dump_inspect.py` 是 v2 专用严格校验器、对裸流判非 v2（退出码 2）；因此 raw 样本只做几何与别名断言，v2 / all_v2 才交给 `dump_inspect.py`。
 

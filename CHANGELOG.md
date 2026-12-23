@@ -2,6 +2,30 @@
 
 ## v1.0.7 (2026-12-23)
 
+### CLI parser edge-case audit
+
+- **`--only` hardening**: an empty value (`--only ""`) used to fall back to
+  the default 13-format chain; it now exits 2. Duplicate names and aliases
+  (`--only f32,f32`, `--only f32,fp32`) are deduplicated instead of counting
+  the same format twice, trailing commas (`--only f32,`) and overlong tokens
+  exit 2, and tokens beyond the chain capacity are still validated.
+- **`-j/--jobs` hardening**: an empty spec and negative counts (`-1`, `-2--1`)
+  used to be accepted as 1 worker; they now exit 2. The parser validates the
+  whole spec even after the chain slots are full, so a trailing invalid token
+  such as `--only f32 -j 1,bad` can no longer slip past the cap. Integer
+  overflow is rejected via `errno`/`ERANGE`, and values above the logical-core
+  count are still clamped cleanly during parsing.
+- **`--pin` / integer parsing**: `--pin -1` used to hit the internal “disabled”
+  sentinel and silently turn pinning off; negative and overflowing core ids now
+  exit 2 (`parse_int_arg` rejects `ERANGE` for every integer option).
+- **`--sample-window`**: negative values now exit 2 as documented instead of
+  being clamped to 0.
+- **`--pairwise`**: a missing comma now prints an explicit error before exiting
+  2 instead of exiting silently.
+- Tests: contract checks grew to 127 (M37–M45 cover empty/duplicate/trailing
+  `--only`, empty/negative/tail-invalid `-j`, negative/overflowing `--pin`,
+  negative `--sample-window`); `run_param_matrix.ps1` grew to 426 checks.
+
 ### Process priority flag
 
 - Added `--priority <level>` (aliases `--prio`, `--process-priority`) for a
@@ -19,7 +43,7 @@
   missing value exit 2 with empty stdout.
 - Works in single-format, `-m all`, `--pairwise` and `--probe`; `--boost` /
   `--preset iron` keep their single-format restriction.
-- Tests: contract checks grew to 118 (H7 plus M29–M36 cover six levels, aliases,
+- Tests: contract checks grew to 118 at the time (H7 plus M29–M36 cover six levels, aliases,
   red stderr bytes, pure JSON stdout, invalid/missing values, `-m all` and
   pairwise paths); `run_param_matrix.ps1` grew to 416 checks.
 
