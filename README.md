@@ -40,7 +40,9 @@ Clang 23.1.3 · Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz
 TOTAL 3 steps · fixed-steps · wall 0.983 ms
 ```
 
-A rendered terminal snapshot of the same output is in [assets/demo-terminal.svg](assets/demo-terminal.svg).
+![ea-FRDT terminal demo — real output of --lang en 0 -m f32 --steps 3](assets/demo-terminal.svg)
+
+Rendered terminal snapshot of the same output: [assets/demo-terminal.svg](assets/demo-terminal.svg).
 
 ## Quick start
 

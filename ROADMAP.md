@@ -13,7 +13,7 @@ This is a working roadmap, not a promise of dates. Priorities are kept deliberat
 
 In progress / queued:
 
-- [ ] Publish both Windows and Linux x86_64 static release binaries, with `.zip` packaging for Windows and a `SHA256SUMS` file.
+- [x] Publish both Windows and Linux x86_64 static release binaries, with `.zip` packaging for Windows and a `SHA256SUMS` file.
 - [x] Add real-command terminal snapshot (`assets/demo-terminal.svg`) to the README and keep the top-level demo text generated from an actual run.
 - [x] Add issue-template configuration, `SUPPORT.md`, and Discussions guidance.
 - [ ] Keep the four CI cells green and the release smoke test passing on every tag.
