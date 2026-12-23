@@ -104,7 +104,7 @@ jobs:
       - name: Build Linux static release binary
         if: matrix.name == 'linux-gcc'
         run: |
-          cc -std=c23 -Os -flto -ffunction-sections -fdata-sections \
+          cc -std=gnu2x -Os -flto -ffunction-sections -fdata-sections \
              -Wl,--gc-sections -static -s -Iinclude src/*.c \
              -o build-ci/ea-FRDT-linux-x86_64 -lm -lpthread
           file build-ci/ea-FRDT-linux-x86_64
