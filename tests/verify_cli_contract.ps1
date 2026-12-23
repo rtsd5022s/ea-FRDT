@@ -324,7 +324,9 @@ $m25w = ''
 if ($m25t) { try { $m25w = ((($m25t | ConvertFrom-Json).workers) -join ',') } catch { $m25w = 'parse-error' } }
 Check ($ec -eq 0 -and $m25w -eq '1,2,3,4') "M25 -j 1-4 expands to an inclusive per-format range (workers=$m25w)"
 $ec = Invoke-Cli @('0','-m','all','--only','f32','-j','4-1','--steps','1','-q') (Join-Path $TmpDir 'm26.out') (Join-Path $TmpDir 'm26.err')
-Check ($ec -eq 2) "M26 descending or malformed -j range exits 2 (got $ec)"
+$ecA = $ec
+$ec = Invoke-Cli @('0','-m','all','--only','f32','-j','1,','--steps','1','-q') (Join-Path $TmpDir 'm26b.out') (Join-Path $TmpDir 'm26b.err')
+Check ($ecA -eq 2 -and $ec -eq 2) "M26 descending or malformed -j range exits 2 (got $ecA/$ec)"
 
 # M27-M28: a short -j spec repeats its last entry for the remaining formats.
 $m27 = Join-Path $TmpDir 'm27.out'

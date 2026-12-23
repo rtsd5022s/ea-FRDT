@@ -320,35 +320,82 @@ fw_val bigdec_mul(fw_val a, fw_val b) {
 fw_val bigdec_ulp(fw_val a, int dir) {
     if (a.inf) return a;
     int up = dir > 0 ? !a.sign : a.sign;
-    int n = (int)strlen(a.coeff);
-    if (up) {
-        int i = n - 1;
-        while (i >= 0 && a.coeff[i] == '9') {
-            a.coeff[i] = '0';
-            --i;
-        }
-        if (i < 0) {
-            memmove(a.coeff + 1, a.coeff, strlen(a.coeff) + 1);
-            a.coeff[0] = '1';
-            a.exp -= 1;
-        } else {
-            a.coeff[i] += 1;
-        }
-    } else {
-        if (n == 1 && a.coeff[0] <= '1') {
+    if (!a.coeff[0] || (a.coeff[0] == '0' && !a.coeff[1])) {
+        if (!up) {
             snprintf(a.coeff, sizeof(a.coeff), "0");
             a.exp = 0;
             a.sign = 0;
             return a;
         }
-        int i = n - 1;
-        while (i >= 0 && a.coeff[i] == '0') {
-            a.coeff[i] = '9';
+        snprintf(a.coeff, sizeof(a.coeff), "1");
+        a.exp = 1 - 6144 - 33; /* smallest positive subnormal: 10^-6176 */
+        a.sign = 0;
+        return a;
+    }
+    int n = (int)strlen(a.coeff);
+    /* One ULP is the last digit of the 34-significant-digit grid. The stored
+       coefficient is shortest-form ("1", "102", ...), so pad it out to the
+       grid before touching the last digit; subnormals clamp to 10^-6176. */
+    int etiny = 1 - 6144 - 33;
+    int q = a.exp + n - 34;
+    if (q < etiny) q = etiny;
+    int pad = a.exp - q;
+    if (pad < 0) pad = 0;
+    if (n + pad > 34) pad = 34 - n;
+    char dig[40];
+    int len = 0;
+    for (int i = 0; i < n && len < 34; ++i) dig[len++] = a.coeff[i];
+    for (int i = 0; i < pad && len < 34; ++i) dig[len++] = '0';
+    dig[len] = '\0';
+    if (up) {
+        int i = len - 1;
+        while (i >= 0 && dig[i] == '9') {
+            dig[i] = '0';
             --i;
         }
-        if (i >= 0) a.coeff[i] -= 1;
-        dec_str_strip(a.coeff);
+        if (i >= 0) {
+            dig[i] += 1;
+        } else {
+            memmove(dig + 1, dig, (size_t)len + 1);
+            dig[0] = '1';
+            ++len;
+        }
+    } else {
+        int i = len - 1;
+        while (i >= 0 && dig[i] == '0') {
+            dig[i] = '9';
+            --i;
+        }
+        if (i < 0) {
+            snprintf(a.coeff, sizeof(a.coeff), "0");
+            a.exp = 0;
+            a.sign = 0;
+            return a;
+        }
+        dig[i] -= 1;
     }
+    int lead = 0;
+    while (lead < len - 1 && dig[lead] == '0') ++lead;
+    if (lead > 0) {
+        memmove(dig, dig + lead, (size_t)(len - lead) + 1);
+        len -= lead;
+    }
+    if (len == 1 && dig[0] == '0') {
+        snprintf(a.coeff, sizeof(a.coeff), "0");
+        a.exp = 0;
+        a.sign = 0;
+        return a;
+    }
+    int z = 0;
+    while (len - 1 - z > 0 && dig[len - 1 - z] == '0') ++z;
+    if (z > 0) {
+        len -= z;
+        q += z;
+        dig[len] = '\0';
+    }
+    snprintf(a.coeff, sizeof(a.coeff), "%s", dig);
+    a.exp = q;
+    if (q + (int)strlen(a.coeff) - 1 > 6144) a.inf = 1;
     return a;
 }
 

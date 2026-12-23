@@ -686,7 +686,7 @@ static int run_probe(void) {
     }
     if (g_opt.loop_count != 1 || g_opt.only_csv || g_opt.jobs_spec || g_dump_file ||
         g_pin_core >= 0 || g_boost_enabled || g_events_file || g_sample_window_ms > 0 ||
-        !fw_u128_is_zero(&g_fixed_steps)) {
+        !fw_u128_is_zero(&g_fixed_steps) || strcmp(g_opt.mode, "all") == 0) {
         cui_error(fw_tr("错误：--probe boundaries 为独立模式，与 all/loop/only/jobs/steps/dump/pin/boost/events/sample-window 互斥",
                         "error: probe boundaries is standalone"));
         return 2;
@@ -819,6 +819,8 @@ static int parse_jobs(const char *spec, int hw, int *out, int cap) {
         }
         if (*p == ',') {
             ++p;
+            while (*p == ' ' || *p == '\t') ++p;
+            if (*p == '\0') return -1;
             continue;
         }
         if (*p == '\0') break;
@@ -1622,7 +1624,14 @@ static int parse_options(int argc, char **argv) {
                 return 2;
             }
             const char *v = argv[++i];
-            g_lang = (strcmp(v, "en") == 0 || strcmp(v, "EN") == 0) ? FW_LANG_EN : FW_LANG_ZH;
+            if (!strcmp(v, "en") || !strcmp(v, "EN")) {
+                g_lang = FW_LANG_EN;
+            } else if (!strcmp(v, "zh") || !strcmp(v, "ZH")) {
+                g_lang = FW_LANG_ZH;
+            } else {
+                cui_error(fw_tr("错误：--lang 仅支持 zh/en", "error: --lang supports only zh/en"));
+                return 2;
+            }
             continue;
         }
         if (!strcmp(a, "-m") || !strcmp(a, "--mode")) {

@@ -93,7 +93,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 115,712 bytes (about 113 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
+clang64 uses its own compiler-rt/lld. There is no C++ runtime to link, so `-static-libstdc++` does not apply at all; `-static` alone yields a self-contained binary. The optimized release link has been regression-tested and measures 116,736 bytes (about 114 KB) on Windows. For microarchitectural targets add `-march=x86-64-v2`, `-march=x86-64-v3`, or `-march=native`.
 
 ## Quick start
 

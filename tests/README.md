@@ -21,8 +21,9 @@ pwsh tests/run_format_matrix.ps1
 
 | 文件 | 作用 | 退出码 |
 |---|---|---|
-| `run_tests.ps1` | 编排器：12 个 C TU 编译（C23） → 生成 36 个样本形态（30 个 LE/BE 对样本 + 6 个裸流/`-m all` 形态）→ 调用 endian / raw / CLI 契约 / 参考二进制差分四个校验器 → 第 8 步做打包往返（configure → build → install 到临时 prefix → 独立 `find_package(eafrdt)` 消费者 → 运行），汇总成败 | 0 全绿 / 1 失败 |
+| `run_tests.ps1` | 编排器：12 个 C TU 编译（C23） → 生成 36 个样本形态（30 个 LE/BE 对样本 + 6 个裸流/`-m all` 形态）→ 调用 endian / raw / CLI 契约 / 全参数矩阵 / 参考二进制差分五个校验器 → 第 8 步做打包往返（configure → build → install 到临时 prefix → 独立 `find_package(eafrdt)` 消费者 → 运行），汇总成败 | 0 全绿 / 1 失败 |
 | `run_format_matrix.ps1` | 全 17 格式算术步进矩阵：逐格式单格式静默 `--json`、不限速自然终止，断言格式被识别、步数 >0、退出原因与确定性步数精确匹配；覆盖 fk-bin / bit-sim / extended / BID / DPD 五类引擎 | 0 全绿 / 1 失败 |
+| `run_param_matrix.ps1` | 全参数矩阵回归（399 项）：17 格式与别名、5 种步进 × 17 格式、起点/倍率、显示格式/位数/位型/语言、控制与超时、完整非法参数守卫、pairwise/probe/dump 修饰符/compare/dump-events、`-m all` 的 `-j` 展开/延续/非法规格、`--only` 17 格式与单格式、强绑核/默认链/实时块；含 dec128 1 ULP 精确值断言；由 `run_tests.ps1` 第 6b 步调用 | 0 全绿 / 1 失败 |
 | `verify_endian.py` | 字节序/宽度几何对拍：LE/BE 互逆、1B 不翻转、模数对齐、无头 magic、首记录位恒等 | 0 无 FAIL / 1 有 FAIL |
 | `verify_raw.py` | 裸流行为：`--dump-raw` 与 `--dump-no-header` 字节等价、无 magic、packed 3B 模数、`-m all` 删除空文件、普通 all 留 256B 空壳，并复用 `dump_inspect.py` 校验 v2/all_v2 | 0 无 FAIL / 1 有 FAIL |
 | `verify_parity.ps1` | 与已退役 C++ 参考二进制（`dist\ea-FRDT.exe`）的差分回归：17 格式全程步数/退出原因/终值三字段逐项对拍；`--steps 200` 的 v2 载荷逐字节比对；tf32 `--dump-packed` 3 B 紧排专项。fp128 载荷另以 `oracle_fp128.py`（112 位二进制精确 RNE）为权威、dec128 以 `oracle_dec128.py`（34 位十进制精确 RNE）为权威做逐条断言；与参考二进制的字节差以 `INFO` 输出精确数值（参考 exe 自身带 u256 carry 缺陷，fp128 偏 1 ulp）；参考二进制缺失时整步 SKIP（退出 0） | 0 无 FAIL / 1 有 FAIL |

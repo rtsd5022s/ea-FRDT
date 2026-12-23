@@ -15,12 +15,26 @@
   still drew a single thread row and looked as if `-j` had no effect. Now
   `-j 4` means 4 workers for every format and `-j 1-4` keeps 4 from the fourth
   format onward.
-- A descending or truncated spec (`4-1`, `1-`, non-numeric) now exits 2 with an
-  error instead of silently falling back to the defaults.
+- A descending or truncated spec (`4-1`, `1-`, `1,`, non-numeric) now exits 2 with
+  an error instead of silently falling back to the defaults or accepting a
+  dangling comma.
+- **Fixed dec128 (`FK_BIGDEC`) ULP stepping.** `bigdec_ulp` used to change the
+  last digit of the stored shortest-form coefficient, so `addulp` on `1.0`
+  jumped to `2`, `subulp` dropped to `0`, and `mululp` multiplied by 2 instead
+  of `1 + 10^-33`. It now pads the coefficient to the 34-digit decimal128 grid
+  (clamped to the 10^-6176 subnormal quantum) before adding/subtracting one
+  true ULP; `1.0` ± 1 ULP is `1.000…001` / `0.999…999`.
+- **`--probe boundaries` now rejects `-m all`** (standalone-mode gate matched the
+  docs), and **`--lang` rejects anything outside `zh`/`en`** instead of silently
+  falling back to Chinese.
+- Added `tests/run_param_matrix.ps1` (399 checks: all 17 formats/aliases, all 5
+  step modes per format, starts/factors, display/format/bits/lang, controls,
+  invalid-argument guards, pairwise/probe/dump/compare/events, `-m all -j`
+  expansion/carry-on and live output) and wired it into `run_tests.ps1` step 6b.
 - Contract checks grew to 109: M25 verifies `-j 1-4` on a four-format chain
-  produces `workers:[1,2,3,4]`, M26 checks a descending range exits 2, M27
-  checks `-j 4` yields `[4,4]`, M28 checks `-j 1-4` on a five-format chain
-  yields `[1,2,3,4,4]`.
+  produces `workers:[1,2,3,4]`, M26 checks a descending range and a dangling
+  comma both exit 2, M27 checks `-j 4` yields `[4,4]`, M28 checks `-j 1-4` on a
+  five-format chain yields `[1,2,3,4,4]`.
 
 ### `-m all` hard-pins every worker by default
 

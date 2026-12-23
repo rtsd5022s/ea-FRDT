@@ -308,6 +308,7 @@ libeafrdt/            C-ABI shared library (libeafrdt.dll), DLL-linked host, C A
 examples/             external-consumer example (consumer.c + standalone CMake project)
 cmake/                eafrdtConfig.cmake.in, eafrdt.pc.in (find_package / pkg-config)
 tests/                run_tests.ps1 + verify_endian.py / verify_raw.py / verify_cli_contract.ps1
+                      + run_param_matrix.ps1 / run_format_matrix.ps1
                       + verify_parity.ps1 + oracle_fp128.py / oracle_dec128.py
 dump_inspect.py       schema v2 validator
 ```

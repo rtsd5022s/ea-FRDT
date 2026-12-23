@@ -121,6 +121,15 @@ if ($e3 -ne 0) {
     exit 1
 }
 
+# 6b) Full CLI parameter-matrix regression (formats, engines, display, controls,
+#     dump modifiers, standalone modes, -m all scheduling/pinning/live output).
+& (Join-Path $tests 'run_param_matrix.ps1') -Exe $exe -TmpDir (Join-Path $tmp 'param')
+$e3b = $LASTEXITCODE
+if ($e3b -ne 0) {
+    Write-Host ("FAILED param-matrix={0}" -f $e3b)
+    exit 1
+}
+
 # 7) Differential regression against the retired C++ reference binary (dist\ea-FRDT.exe):
 #    17 formats' steps/reason/final_value must match, and every non-exempt dump payload
 #    must be byte-identical. Skipped (with a notice) when the reference binary is absent.

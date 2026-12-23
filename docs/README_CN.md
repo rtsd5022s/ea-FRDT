@@ -80,7 +80,7 @@ C:\msys64\clang64\bin\clang.exe -std=c23 -Oz -flto=thin \
     -Iinclude src/*.c -lwinmm -o ea-FRDT
 ```
 
-clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-libstdc++` 无从谈起；单加 `-static` 即得自包含产物。`-Oz -flto=thin -ffunction-sections -fdata-sections -Wl,--gc-sections -static` 这条 release 链接已做回归验证，Windows 实测 115,712 字节（约 113 KB）。需要微架构定向时加 `-march=x86-64-v2`、`-march=x86-64-v3` 或 `-march=native`。
+clang64 用自带 compiler-rt/lld。整棵树没有 C++ 运行时，`-static-libstdc++` 无从谈起；单加 `-static` 即得自包含产物。`-Oz -flto=thin -ffunction-sections -fdata-sections -Wl,--gc-sections -static` 这条 release 链接已做回归验证，Windows 实测 116,736 字节（约 114 KB）。需要微架构定向时加 `-march=x86-64-v2`、`-march=x86-64-v3` 或 `-march=native`。
 
 ## 快速上手
 
